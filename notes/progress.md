@@ -161,6 +161,13 @@ A playable 3D desert kart racer runs in the browser. Your phone is the controlle
 - **AI jitter**: wandering steering error, reaction lag, and the odd mistake (run wide / lift / brake for nothing). Skill range 0.86–0.97.
 - **Fixes**: cars no longer reverse during the countdown/lobby (held with `hold` input); countdown runs on the real clock and followers jump to GO when the leader does; phone HUD rearranged for short landscape screens.
 
+## 2d. Update (2026-12-01): graphics overhaul merged into multiplayer
+- `graphics-overhaul` (hero drivers, cars, new Khaldar Grand Loop, env/post, colossus, showroom) was built on the old single-player game. It is merged with our multiplayer `game.ts` as the base: heroes travel in the roster/race spec (`hero` index), AI drive unpicked heroes, the lobby backdrop is their attract-mode race with cinematic cuts, the driver select opens from the lobby (DRIVER button) or results (CHANGE DRIVER).
+- Worm sync events were re-applied on their bigger worm; the colossus is local scenery only. Geysers run off the wall clock so screens agree.
+- The worm favours the race leader: notices them at 65 tremor (others 100), 80% of hungry hunts go for them, and it gets hungry again sooner.
+- **Graphics tiers** (`src/game/quality.ts`): Low / Mid / High + Auto (default). Auto detects from GPU/memory/cores, then adapts render resolution to hold ~60 fps and drops a tier if needed. Lobby GRAPHICS button cycles and remembers; `?q=low|mid|high` overrides.
+- Sound: engine pitched up with a harmonic so laptop/phone speakers play it, louder master, quiet engine in the lobby, "click for sound" hint in the lobby.
+
 ## 3. Known edge cases (original list: most are fixed, see §2b; still open is marked ⏳)
 
 **Race / lap logic**

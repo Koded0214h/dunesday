@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { buildBuggy, type BuggyModel } from './models';
+import { buildCar, type CarModel } from './cars';
+import { buildDriver, type Hero, type Rig } from './heroes';
 import type { World, Surface } from './world';
 
 export interface CarInput {
@@ -14,7 +15,7 @@ export interface CarInput {
 
 export const emptyInput = (): CarInput => ({ steer: 0, throttle: 0, brake: 0, drift: false, boost: false });
 
-export interface CarStyle { name: string; primary: string; secondary: string; helmet: string }
+export interface CarStyle { name: string; primary: string; secondary: string }
 
 /** Snapshot of a car sent over the network. */
 export interface NetState {
@@ -49,7 +50,11 @@ const _qb = new THREE.Quaternion();
 const _e = new THREE.Euler();
 
 export class Car {
-  readonly model: BuggyModel;
+  readonly model: CarModel;
+  readonly driver: Rig;
+  readonly style: CarStyle;
+  /** Small per-hero handling differences (all close to 1 so nobody is unbeatable). */
+  readonly k = { top: 1, accel: 1, grip: 1, boost: 1 };
   readonly pos = new THREE.Vector3();
   readonly vel = new THREE.Vector3();
   yaw = 0;
@@ -79,6 +84,7 @@ export class Car {
   dehydrated = 0;
   spin = 0; // visual spin during stun
   landingKick = 0;
+  driftBoosted = false;
 
   // race state
   lap = 0;
@@ -111,12 +117,23 @@ export class Car {
 
   /**
    * @param id     stable id shared across the session (e.g. "3:0" = display 3, player 0; "ai:2")
+   * @param hero   which hero drives it: car model, livery and handling
    * @param human  driven by a person (vs AI)
    * @param local  simulated on this device (false = mirrored from the network)
+   * @param label  name shown over the car (the player's name; defaults to the hero's)
    */
-  constructor(readonly id: string, readonly style: CarStyle, readonly human: boolean, public local: boolean) {
-    this.model = buildBuggy(style.primary, style.secondary, style.helmet);
-    this.tag = buildNameTag(style.name, style.primary, human);
+  constructor(readonly id: string, readonly hero: Hero, readonly human: boolean, public local: boolean, label = hero.name) {
+    this.style = { name: label, primary: hero.ui.a, secondary: hero.ui.b };
+    this.model = buildCar(hero.car, hero.livery);
+    this.driver = buildDriver(hero, this.model);
+    this.wheelOffsets = this.model.wheelOffsets;
+    const st = hero.stats;
+    this.k.top = 0.955 + 0.018 * st.speed;
+    this.k.accel = 0.9 + 0.035 * st.accel;
+    this.k.grip = 0.88 + 0.04 * st.handling;
+    this.k.boost = 0.9 + 0.035 * st.boost;
+    this.tag = buildNameTag(label, hero.ui.a, human);
+    this.tag.position.y = new THREE.Box3().setFromObject(this.model.root).max.y + 0.9; // trucks are taller than buggies
     this.model.root.add(this.tag);
   }
 
@@ -164,7 +181,7 @@ export class Car {
     const h = this.wheelH;
     return Math.max(world.height(x, z), (h[0] + h[1]) / 2, (h[2] + h[3]) / 2);
   }
-  private readonly wheelOffsets: [number, number][] = [[-1.25, 1.45], [1.25, 1.45], [-1.3, -1.35], [1.3, -1.35]];
+  private readonly wheelOffsets: [number, number][];
 
   step(dt: number, world: World) {
     const inp = this.input;
@@ -183,16 +200,16 @@ export class Car {
     // Boost
     const wantsBoost = inp.boost && this.spice > 0 && control > 0;
     this.boosting = wantsBoost || this.miniBoost > 0;
-    if (wantsBoost) this.spice = Math.max(0, this.spice - SPICE_BURN * dt);
+    if (wantsBoost) this.spice = Math.max(0, this.spice - (SPICE_BURN / this.k.boost) * dt);
     if (this.miniBoost > 0) this.miniBoost -= dt;
-    const top = surf.top * this.topMul + (this.boosting ? BOOST_EXTRA : 0);
+    const top = surf.top * this.topMul * this.k.top + (this.boosting ? BOOST_EXTRA * this.k.boost : 0);
 
     const nearGround = this.pos.y - ground < 0.6;
     if (nearGround) {
       // Engine / brake
       const throttle = inp.throttle * control;
       const brake = inp.brake * control;
-      const accel = 24 * (1 - Math.max(0, vf) / top) + (this.boosting ? 20 : 0);
+      const accel = 24 * this.k.accel * (1 - Math.max(0, vf) / top) + (this.boosting ? 20 : 0);
       if (throttle > 0) vf += throttle * Math.max(accel, this.boosting ? 6 : -10) * dt;
       if (vf > top) vf += (top - vf) * Math.min(1, 1.5 * dt); // ease down after boost
       if (brake > 0) {
@@ -214,9 +231,9 @@ export class Car {
         this.driftTime += dt;
       } else if (this.drifting) {
         this.drifting = false;
-        if (this.driftTime > 0.7) this.miniBoost = Math.min(1.6, 0.4 + this.driftTime * 0.45); // drift → mini turbo
+        if (this.driftTime > 0.7) { this.miniBoost = Math.min(1.6, 0.4 + this.driftTime * 0.45); this.driftBoosted = true; } // drift → mini turbo
       }
-      const grip = this.drifting ? 1.6 : surf.grip;
+      const grip = this.drifting ? 1.6 : surf.grip * this.k.grip;
       vl *= Math.exp(-grip * dt);
 
       // Steering (yaw decreases for a right turn: forward=(sin,0,cos))
@@ -384,20 +401,26 @@ export class Car {
     // freshly respawned: blink while the shield is up
     m.body.visible = !(this.shield > 0 && Math.floor(performance.now() / 90) % 2 === 0);
 
-    this.wheelSpin += (vf / 0.62) * dt;
-    for (const w of m.wheels) w.rotation.x = this.wheelSpin;
+    this.wheelSpin += vf * dt;
+    for (const w of m.wheels) w.rotation.x = this.wheelSpin / (w.userData.r || 0.62);
     this.steerVis += (-this.input.steer * 0.45 - this.steerVis) * Math.min(1, 12 * dt);
     for (const s of m.steer) s.rotation.y = this.drifting ? -this.driftDir * 0.3 : this.steerVis;
+    m.steeringWheel.rotation.z = this.steerVis * 2.2;
+    // driver leans into the turn and gets thrown about on landings
+    const d = this.driver;
+    d.head.rotation.z += (-this.yawRate * 0.06 - d.head.rotation.z) * Math.min(1, 6 * dt);
+    d.spine.rotation.z = this.bodyRoll * -1.6;
+    d.chest.rotation.x = -this.landingKick * 0.25;
 
     m.flame.visible = this.boosting;
     if (this.boosting) {
-      const s = 0.8 + Math.random() * 0.5;
-      m.flame.scale.set(s, s, 0.7 + Math.random() * 0.8);
+      for (const f of m.flame.children) {
+        const s = 0.8 + Math.random() * 0.5;
+        f.scale.set(s, s, 0.7 + Math.random() * 0.8);
+      }
     }
     const tm = m.tank.material as THREE.MeshStandardMaterial;
     tm.emissiveIntensity = 0.3 + (this.spice / MAX_SPICE) * 1.8;
-    const flag = m.body.getObjectByName('flag');
-    if (flag) flag.rotation.y = Math.PI / 2 + Math.sin(performance.now() / 120 + this.pos.x) * 0.25;
   }
 }
 

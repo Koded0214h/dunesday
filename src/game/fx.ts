@@ -17,8 +17,13 @@ export class Particles {
   private grow: Float32Array;
   private drag: Float32Array;
   private grav: Float32Array;
+  private glow: Float32Array;
+  private seed: Float32Array;
   private cursor = 0;
 
+  /** Fraction of emitted particles kept (graphics quality). */
+  density = 1;
+  private forced = false;
   constructor(max = 4000) {
     this.max = max;
     this.pos = new Float32Array(max * 3);
@@ -31,33 +36,64 @@ export class Particles {
     this.grow = new Float32Array(max);
     this.drag = new Float32Array(max);
     this.grav = new Float32Array(max);
+    this.glow = new Float32Array(max);
+    this.seed = new Float32Array(max).map(() => Math.random());
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('color', new THREE.BufferAttribute(this.col, 4).setUsage(THREE.DynamicDrawUsage));
     geo.setAttribute('size', new THREE.BufferAttribute(this.size, 1).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('glow', new THREE.BufferAttribute(this.glow, 1).setUsage(THREE.DynamicDrawUsage));
+    geo.setAttribute('seed', new THREE.BufferAttribute(this.seed, 1));
+    // Premultiplied blending: dust uses alpha (covers), glows output alpha 0 (adds light).
     const mat = new THREE.ShaderMaterial({
       transparent: true,
       depthWrite: false,
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
       uniforms: { scale: { value: 600 } },
       vertexShader: /* glsl */ `
         attribute float size;
         attribute vec4 color;
+        attribute float glow;
+        attribute float seed;
         uniform float scale;
         varying vec4 vColor;
+        varying float vGlow;
+        varying float vSeed;
+        varying float vFade;
         void main() {
           vColor = color;
+          vGlow = glow;
+          vSeed = seed;
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           gl_PointSize = size * scale / max(-mv.z, 0.1);
           gl_Position = projectionMatrix * mv;
+          vFade = smoothstep(1.5, 9.0, -mv.z); // don't let particles smother the camera
         }`,
       fragmentShader: /* glsl */ `
         varying vec4 vColor;
+        varying float vGlow;
+        varying float vFade;
+        varying float vSeed;
+        float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+          return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
         void main() {
           vec2 c = gl_PointCoord - 0.5;
           float d = length(c);
           if (d > 0.5) discard;
-          float a = smoothstep(0.5, 0.1, d) * vColor.a;
-          gl_FragColor = vec4(vColor.rgb, a);
+          if (vGlow > 0.5) {
+            float a = pow(smoothstep(0.5, 0.0, d), 1.6) * vColor.a * vFade;
+            gl_FragColor = vec4(vColor.rgb * a, 0.0);
+          } else {
+            // billowy puff: noisy edge, lit from above
+            vec2 q = gl_PointCoord * 3.0 + vSeed * 17.0;
+            float puff = n(q) * 0.6 + n(q * 2.3) * 0.4;
+            float a = smoothstep(0.5, 0.12, d + (puff - 0.5) * 0.35) * vColor.a * (0.35 + 0.65 * vFade);
+            float lit = 0.78 + 0.38 * (1.0 - gl_PointCoord.y);
+            gl_FragColor = vec4(vColor.rgb * lit * a, a);
+          }
         }`,
     });
     this.points = new THREE.Points(geo, mat);
@@ -72,8 +108,9 @@ export class Particles {
     x: number, y: number, z: number,
     vx: number, vy: number, vz: number,
     color: THREE.Color, alpha: number, size: number, life: number,
-    opts: { grow?: number; drag?: number; gravity?: number } = {},
+    opts: { grow?: number; drag?: number; gravity?: number; glow?: boolean } = {},
   ) {
+    if (this.density < 1 && !this.forced && Math.random() > this.density) return;
     const i = this.cursor;
     this.cursor = (this.cursor + 1) % this.max;
     this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z;
@@ -86,10 +123,13 @@ export class Particles {
     this.grow[i] = opts.grow ?? 1;
     this.drag[i] = opts.drag ?? 1.5;
     this.grav[i] = opts.gravity ?? 3;
+    this.glow[i] = opts.glow ?? Math.max(color.r, color.g, color.b) > 1.2 ? 1 : 0;
+    (this.points.geometry.attributes.glow as THREE.BufferAttribute).needsUpdate = true;
   }
 
   /** Big plume of sand, e.g. a worm breach. */
   burst(p: THREE.Vector3, count: number, power: number, color: THREE.Color, size = 3) {
+    this.forced = true; // big moments (worm breaches) stay full on every quality tier
     for (let k = 0; k < count; k++) {
       const a = Math.random() * Math.PI * 2;
       const up = 0.4 + Math.random();
@@ -101,6 +141,7 @@ export class Particles {
         { grow: 2.4, drag: 1.2, gravity: 9 },
       );
     }
+    this.forced = false;
   }
 
   update(dt: number) {
@@ -183,7 +224,7 @@ export class TireTracks {
         varying float vA;
         #include <fog_pars_fragment>
         void main() {
-          gl_FragColor = vec4(tint, vA * 0.22);
+          gl_FragColor = vec4(tint, vA * 0.2);
           #include <fog_fragment>
         }`,
     });

@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import * as THREE from 'three';
 import { Game, type LocalPlayer } from './game/game';
 import { Session, lanHosts } from './net';
 
@@ -185,4 +186,5 @@ if (params.has('probe')) {
   }, Number(params.get('delay') || 800));
 }
 
-(window as unknown as { game: Game }).game = game;
+// Expose for debugging in the console
+Object.assign(window as object, { game, THREE });
