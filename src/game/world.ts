@@ -31,7 +31,7 @@ export const smoothstep = (a: number, b: number, x: number) => {
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
 
 // ---------------------------------------------------------------------------
-// Circuit: "Khaldar Grand Loop"
+// Circuit: "The Arrakeen Run" — from the spaceport out into the deep desert and back
 // ---------------------------------------------------------------------------
 
 /** Control points. `w` = half width there (default HALF_TRACK). */
@@ -72,14 +72,14 @@ export interface Section {
 }
 
 export const SECTIONS: Section[] = [
-  { a: 24.6, b: 1.3, name: 'SUNSPIRE STRAIGHT', rock: 1 },
-  { a: 2, b: 6.4, name: 'THE GREAT DUNE' },
-  { a: 6.7, b: 9.4, name: 'LEVIATHAN GRAVEYARD', rock: 2 },
-  { a: 9.6, b: 12.6, name: 'MESA HAIRPIN' },
-  { a: 12.8, b: 16.5, name: 'RED CANYON', rock: 3, walls: true },
-  { a: 16.8, b: 20.1, name: 'SPICE FLATS' },
-  { a: 20.2, b: 22.5, name: 'THE WHOOPS' },
-  { a: 22.7, b: 24.5, name: 'RUINS OF KHALDAR', rock: 1 },
+  { a: 24.6, b: 1.3, name: 'ARRAKEEN SPACEPORT', rock: 1 },
+  { a: 2, b: 6.4, name: 'THE MINOR ERG' },
+  { a: 6.7, b: 9.4, name: 'THE BROKEN LAND', rock: 2 },
+  { a: 9.6, b: 12.6, name: 'SIETCH TABR' },
+  { a: 12.8, b: 16.5, name: 'SHIELD WALL PASS', rock: 3, walls: true },
+  { a: 16.8, b: 20.1, name: 'THE BLED' },
+  { a: 20.2, b: 22.5, name: 'TANZEROUFT' },
+  { a: 22.7, b: 24.5, name: 'OLD TESTING STATION', rock: 1 },
 ];
 
 /** Bumps added to the road profile after smoothing. `at` is a control-point position. */

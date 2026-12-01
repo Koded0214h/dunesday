@@ -12,6 +12,7 @@ import { buildDecor, type Decor, rockMaterial } from './props';
 import { HEROES, buildStanding, capeTime, type HeroFigure } from './heroes';
 import { flameTime } from './cars';
 import { spiceGeometry, waterGroup } from './models';
+import { buildDune, type DuneWorld } from './dune';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 export type Phase = 'menu' | 'select' | 'countdown' | 'race' | 'results';
@@ -28,6 +29,7 @@ const SAND_DARK = new THREE.Color('#b07a45');
 const SPICE_GLOW = new THREE.Color(2.6, 1.1, 0.25);
 const BOOST_GLOW = new THREE.Color(3.0, 1.4, 0.4);
 const WATER_GLOW = new THREE.Color(0.4, 1.4, 2.6);
+const SPICE_DUST = new THREE.Color(0.86, 0.43, 0.19);
 const BOLT = new THREE.Color(1.4, 2.4, 4.0);
 const GOLD = new THREE.Color(3.0, 2.3, 0.9);
 const CYAN = new THREE.Color(0.6, 3.0, 3.2);
@@ -42,6 +44,7 @@ export class Game {
   private decor: Decor;
   readonly worm: Worm;
   private colossus: Worm;
+  private dune: DuneWorld;
   readonly fx = new Particles(9000);
   readonly tracks = new TireTracks(9000, 40);
   /** One car per hero, built once. `cars` is the subset racing right now. */
@@ -114,6 +117,7 @@ export class Game {
     this.worm.onHit = (c) => this.wormHit(c);
     this.worm.onBreach = (p) => this.wormBreach(p, false);
     this.colossus.onBreach = (p) => this.wormBreach(p, true);
+    this.dune = buildDune(this.scene, this.world, this.fx, this.colossus, this.colliders);
     this.worm.onGiveUp = (c) => {
       if (c === this.player && this.phase === 'race') {
         this.hud.toast('SAFE ON ROCK', 'good');
@@ -183,7 +187,7 @@ export class Game {
       if (k % 3 === 0) for (const l of [-0.5, 0, 0.5]) place(i, l * hw);
       else for (let j = 0; j < 4; j++) place(i + j * 3, (k % 2 ? -1 : 1) * (-0.5 + j * 0.33) * hw);
     }
-    const mat = new THREE.MeshPhysicalMaterial({ color: '#ff6a10', emissive: '#ff3a00', emissiveIntensity: 3.4, roughness: 0.15, metalness: 0, clearcoat: 1, flatShading: true });
+    const mat = new THREE.MeshStandardMaterial({ color: '#c2410c', emissive: '#ff3a00', emissiveIntensity: 2.6, roughness: 0.4, metalness: 0, flatShading: true });
     const mesh = new THREE.InstancedMesh(spiceGeometry(), mat, items.length);
     mesh.castShadow = true;
     mesh.frustumCulled = false;
@@ -248,6 +252,12 @@ export class Game {
       root.add(f.root);
       return f;
     });
+    // an ornithopter parked behind the pedestal
+    const ca = Math.atan2(this.env.sunDir.z, this.env.sunDir.x) + 0.55;
+    const th = this.dune.showroomThopter.root;
+    th.position.set(spot.x - Math.cos(ca) * 15 + Math.sin(ca) * 11, spot.y - 0.2, spot.z - Math.sin(ca) * 15 - Math.cos(ca) * 11);
+    th.rotation.y = -ca + 2.4;
+    th.scale.setScalar(1.15);
     return { root, spot, yaw: yawT, figures, light, pedestal, top: 0.9 };
   }
 
@@ -690,7 +700,7 @@ export class Game {
         car.miniBoost = Math.max(car.miniBoost, 1.3);
         this.padCool.set(car, 1.2);
         if (car === this.player && this.phase === 'race') {
-          this.hud.toast('BOOST!', 'good');
+          this.hud.toast('SPICE RUSH!', 'good');
           this.sfx.boost();
           this.flash = 0.18;
           this.onHaptic(40);
@@ -700,30 +710,35 @@ export class Game {
     }
   }
 
+  /** Spice blows: the sand swells, then a pre-spice mass erupts in a column of melange. */
   private geysers(dt: number) {
     for (const [k, g] of this.world.geysers.entries()) {
       const ph = (this.time + g.phase) % g.period;
-      const erupt = ph < 1.6;
-      const warn = ph > g.period - 1.1;
+      const erupt = ph < 1.8;
+      const warn = ph > g.period - 1.4;
       const y = this.world.height(g.x, g.z);
-      const vent = this.decor.geyserVents[k];
-      vent.emissiveIntensity = erupt ? 6 : warn ? 2 + Math.sin(this.time * 30) * 1.5 : 1;
-      if (warn && Math.random() < 0.5) this.fx.emit(g.x + (Math.random() - 0.5) * 2, y + 0.3, g.z + (Math.random() - 0.5) * 2, 0, 2 + Math.random() * 2, 0, SAND, 0.4, 1.5, 1, { grow: 2, gravity: -0.5 });
+      const stain = this.decor.geyserVents[k];
+      const mound = this.decor.geyserMounds[k];
+      const swell = warn ? (ph - (g.period - 1.4)) / 1.4 : 0;
+      mound.scale.set(1 + swell * 0.25, erupt ? 0.15 : 1 + swell * 1.6 + Math.sin(this.time * 40) * swell * 0.1, 1 + swell * 0.25);
+      stain.emissiveIntensity = erupt ? 2.5 : 0.2 + swell * 1.5;
+      if (warn && Math.random() < 0.6) this.fx.emit(g.x + (Math.random() - 0.5) * 4, y + 0.4, g.z + (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 2, 1.5 + Math.random() * 2, (Math.random() - 0.5) * 2, SAND, 0.45, 1.6, 1, { grow: 2, gravity: 1 });
       if (erupt) {
-        for (let n = 0; n < 6; n++) {
-          this.fx.emit(g.x + (Math.random() - 0.5) * 1.5, y + 0.5, g.z + (Math.random() - 0.5) * 1.5,
-            (Math.random() - 0.5) * 4, 16 + Math.random() * 14, (Math.random() - 0.5) * 4, SPICE_GLOW, 1, 0.6 + Math.random() * 0.8, 1.6, { gravity: 9, grow: 1.5, drag: 0.6 });
+        const near = this.focusCar().pos.distanceToSquared(new THREE.Vector3(g.x, y, g.z)) < 300 * 300;
+        for (let n = 0; n < (near ? 5 : 2); n++) {
+          this.fx.emit(g.x + (Math.random() - 0.5) * 2.5, y + 0.6, g.z + (Math.random() - 0.5) * 2.5,
+            (Math.random() - 0.5) * 6, 14 + Math.random() * 16, (Math.random() - 0.5) * 6, SPICE_DUST, 0.7, 2.2 + Math.random() * 2.5, 2.4, { gravity: 6, grow: 2.6, drag: 0.7 });
         }
-        if (Math.random() < 0.5) this.fx.emit(g.x, y + 1, g.z, (Math.random() - 0.5) * 3, 10 + Math.random() * 8, (Math.random() - 0.5) * 3, SAND, 0.55, 2.4, 2.2, { gravity: 4, grow: 2.5, drag: 0.8 });
+        if (near && Math.random() < 0.7) this.fx.emit(g.x, y + 1, g.z, (Math.random() - 0.5) * 5, 10 + Math.random() * 12, (Math.random() - 0.5) * 5, SPICE_GLOW, 1, 0.5, 1.4, { gravity: 8, grow: 0.8 });
         for (const car of this.cars) {
           const dx = car.pos.x - g.x, dz = car.pos.z - g.z;
-          if (dx * dx + dz * dz > 3.6 * 3.6) continue;
+          if (dx * dx + dz * dz > 4 * 4) continue;
           if ((this.geyserHit.get(car) ?? -9) > this.time - 2) continue;
           this.geyserHit.set(car, this.time);
           car.vy = 15;
           car.grounded = false;
           car.spice = Math.min(MAX_SPICE, car.spice + 18);
-          if (car === this.player && this.phase === 'race') { this.hud.toast('SPICE GEYSER!', 'good'); this.shake = 0.5; this.onHaptic([60, 40, 90]); car.score += 40; this.sfx.boost(); }
+          if (car === this.player && this.phase === 'race') { this.hud.toast('SPICE BLOW!', 'good'); this.shake = 0.5; this.onHaptic([60, 40, 90]); car.score += 40; this.sfx.boost(); }
         }
       }
     }
@@ -765,7 +780,7 @@ export class Game {
     this.lastSection = s;
     if (s < 0 || first) return;
     const sec = SECTIONS[s];
-    this.hud.banner(sec.name, sec.rock ? 'SAFE GROUND · WORMS CAN’T BREACH ROCK' : 'OPEN SAND · KEEP THE TREMOR DOWN', !!sec.rock);
+    this.hud.banner(sec.name, sec.rock ? 'ROCK · SHAI-HULUD CANNOT FOLLOW' : 'OPEN SAND · WALK WITHOUT RHYTHM', !!sec.rock);
   }
 
   private wormDirector(dt: number) {
@@ -804,7 +819,7 @@ export class Game {
   private colossusDirector(dt: number) {
     this.colossusT -= dt;
     if (this.colossusT > 0 || this.colossus.active) return;
-    this.colossusT = 45 + Math.random() * 40;
+    this.colossusT = 70 + Math.random() * 50;
     const focus = this.focusCar();
     const f = focus.forward;
     const a = Math.atan2(f.z, f.x) + (Math.random() - 0.5) * 1.2;
@@ -833,7 +848,7 @@ export class Game {
       this.shake = Math.max(this.shake, 0.35);
       this.sfx.roar();
       this.onHaptic([200, 100, 400]);
-      if (this.phase === 'race') this.hud.toast('LEVIATHAN!', 'bad');
+      if (this.phase === 'race') this.hud.toast('SHAI-HULUD!', 'bad');
       return;
     }
     this.shake = Math.max(this.shake, Math.max(0, 1.3 - d / 150));
@@ -877,6 +892,9 @@ export class Game {
     capeTime.value = this.time;
     flameTime.value = this.time;
     this.decor.update(this.time);
+    let leader = this.cars[0];
+    for (const c of this.cars) if (c.progress > leader.progress) leader = c;
+    this.dune.update(this.paused ? 0 : dt, this.time, this.phase === 'select' ? this.showroom.spot : this.focusCar().pos, leader.pos);
     (this.world.material.userData.uniforms.uTime as { value: number }).value = this.time;
     for (const c of this.cars) c.syncModel(dt, this.world);
     if (this.phase === 'select') this.showroomFrame(dt);
@@ -892,8 +910,10 @@ export class Game {
   private selectInput(dt: number) {
     if (this.phase !== 'select') return;
     this.selCool -= dt;
-    const r = this.input.read();
-    const s = this.input.remoteActive ? (this.input.remote?.s ?? 0) : r.steer;
+    // keyboard is handled by keydown (one step per press); here: phone tilt/buttons and gamepad stick
+    let s = 0;
+    if (this.input.remoteActive) s = this.input.remote?.s ?? 0;
+    else for (const pad of navigator.getGamepads ? navigator.getGamepads() : []) if (pad) { s = pad.axes[0] ?? 0; break; }
     if (Math.abs(s) > 0.55 && this.selCool <= 0) {
       this.select(this.selIndex + Math.sign(s));
       this.selCool = this.input.remoteActive ? 0.45 : 0.28;

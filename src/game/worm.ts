@@ -32,7 +32,7 @@ function wormSkin() {
 }
 
 /** Tube that is re-skinned along the spine every frame (parallel-transport frames). */
-class WormBody {
+export class WormBody {
   readonly mesh: THREE.Mesh;
   private readonly geo: THREE.BufferGeometry;
   private readonly rings: number;
@@ -125,9 +125,9 @@ class WormBody {
   }
 }
 
-interface WormHead { group: THREE.Group; petals: THREE.Group[]; throat: THREE.MeshStandardMaterial }
+export interface WormHead { group: THREE.Group; petals: THREE.Group[]; throat: THREE.MeshStandardMaterial }
 
-function buildHead(R: number): WormHead {
+export function buildHead(R: number): WormHead {
   const group = new THREE.Group();
   const skin = wormSkin();
   const toothMat = new THREE.MeshPhysicalMaterial({ color: '#efe6d2', roughness: 0.25, metalness: 0, clearcoat: 1, emissive: '#ffb070', emissiveIntensity: 0.08 });

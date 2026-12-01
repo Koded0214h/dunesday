@@ -51,8 +51,8 @@ export class Hud {
           <ol class="board"></ol>
         </div>
         <div class="tc">
-          <div class="heat"><div class="heat-label"><i class="worm-ico"></i>TREMOR</div><div class="heat-bar"><i></i><div class="ticks"></div></div></div>
-          <div class="warn">⚠ WORMSIGN ⚠</div>
+          <div class="heat"><div class="heat-label"><i class="worm-ico"></i>WORMSIGN</div><div class="heat-bar"><i></i><div class="ticks"></div></div></div>
+          <div class="warn">⚠ SHAI-HULUD ⚠</div>
           <div class="banner"><b></b><span></span></div>
         </div>
         <canvas class="minimap" width="200" height="200"></canvas>
@@ -82,9 +82,9 @@ export class Hud {
       </div>
       <div class="menu">
         <div class="brand">
-          <div class="kicker">HEROES OF THE DEEP DESERT</div>
+          <div class="kicker">ARRAKIS · DESERT POWER</div>
           <h1 data-text="DUNESDAY">DUNESDAY</h1>
-          <p class="tag">Race the dunes · Burn spice · Don't wake the worm</p>
+          <p class="tag">Ride the deep desert · Harvest the spice · Walk without rhythm</p>
         </div>
         <button class="go">PRESS START</button>
         <div class="pair">

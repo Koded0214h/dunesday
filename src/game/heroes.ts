@@ -696,3 +696,50 @@ export function buildStanding(hero: Hero): HeroFigure {
   root.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   return { root, rig: d.rig };
 }
+
+// ---------------------------------------------------------------------------
+// Fremen (set dressing): stillsuit, hooded cloak, face mask, blue-in-blue eyes
+// ---------------------------------------------------------------------------
+
+/** A Fremen in a stillsuit. `pose` 'watch' stands still, 'hooks' holds two maker hooks. */
+export function buildFremen(seed: number, pose: 'watch' | 'hooks' = 'watch') {
+  const tones = ['#4a4038', '#3d3a36', '#554a3e', '#463c33'];
+  const cloaks = ['#8a7458', '#6f5e4a', '#9a8466', '#5f4f40'];
+  const suit = fabric(tones[seed % tones.length], 0.8);
+  const cloak = cloaks[(seed * 3) % cloaks.length];
+  const sk = skin(['#c99a78', '#a8785a', '#d8ae8c'][seed % 3]);
+  const rig = buildRig({ torso: suit, arm: suit, hand: leather('#2e2925'), thigh: suit, foot: leather('#2a241f'), head: sk, neck: suit }, 0.98);
+  // ribbed stillsuit seams
+  for (let k = 0; k < 5; k++) rig.spine.add(M(bx(0.27, 0.012, 0.21), leather('#2f2a26'), 0, 0.08 + k * 0.08, 0));
+  // eyes: the blue-within-blue of spice addiction
+  for (const s of [-1, 1]) rig.head.add(M(sph(0.016, 10, 8), glowM('#3aa8ff', 2.4), s * 0.036, 0.122, 0.1));
+  // hood + mask with a nose tube
+  const hood = shell(0.142, Math.PI * 0.72, Math.PI * 1.56, 0, Math.PI * 0.6); hood.scale(0.95, 1.06, 1.06);
+  rig.head.add(M(hood, fabric(cloak, 0.85), 0, 0.105, -0.01));
+  const mask = shell(0.124, Math.PI * 0.12, Math.PI * 0.76, Math.PI * 0.55, Math.PI * 0.3);
+  rig.head.add(M(mask, leather('#2e2925'), 0, 0.11, 0.005));
+  const tube = new THREE.TorusGeometry(0.03, 0.007, 6, 12, Math.PI);
+  const tm = M(tube, plain('#1c1916', 0.5), 0, 0.085, 0.118); tm.rotation.z = Math.PI; rig.head.add(tm);
+  cape(rig, cloak, 1.05, 0.5);
+  // pose
+  for (const s of [0, 1]) { const side = s === 0 ? 1 : -1; rig.hip[s].rotation.z = side * 0.06; rig.sh[s].rotation.set(0.1, 0, side * 0.12); rig.el[s].rotation.x = -0.3; }
+  if (pose === 'hooks') {
+    for (const s of [0, 1]) {
+      const side = s === 0 ? 1 : -1;
+      rig.sh[s].rotation.set(-0.9, 0, side * 0.35);
+      rig.el[s].rotation.set(-0.6, 0, 0);
+      const pole = new THREE.Group();
+      pole.add(M(cy(0.014, 0.014, 2.6, 6), leather('#5a4630'), 0, -0.6, 0));
+      const hook = new THREE.TorusGeometry(0.12, 0.014, 6, 12, Math.PI * 1.2);
+      pole.add(M(hook, metal('#8d9096'), 0, -1.95, 0.1));
+      pole.rotation.x = 0.5;
+      rig.hand[s].add(pole);
+    }
+  }
+  if (rig.cape) rig.cape.rotation.x = 0.18;
+  mergeRig(rig.root);
+  const root = new THREE.Group();
+  root.add(rig.root);
+  root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+  return root;
+}

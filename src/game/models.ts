@@ -1,19 +1,20 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
-/** Spice pickup: a cluster of glowing crystals. */
+/** Spice pickup: a swirl of glowing melange motes. */
 export function spiceGeometry() {
   const parts: THREE.BufferGeometry[] = [];
-  const spec = [[0, 0, 0, 1.0, 0], [0.32, -0.15, 0.1, 0.62, 0.5], [-0.28, -0.2, -0.12, 0.55, -0.6], [0.05, -0.22, -0.32, 0.45, 2.2]];
-  for (const [x, y, z, s, r] of spec) {
-    const g = new THREE.OctahedronGeometry(0.42, 0);
-    g.scale(0.7 * s, 1.5 * s, 0.7 * s);
-    g.rotateZ(r * 0.45);
-    g.rotateY(r);
-    g.translate(x, y, z);
+  for (let k = 0; k < 14; k++) {
+    const t = k / 14;
+    const a = t * Math.PI * 4.2;
+    const r = 0.25 + t * 0.55;
+    const g = new THREE.TetrahedronGeometry(0.08 + 0.1 * (1 - t), 0);
+    g.rotateX(k * 1.3); g.rotateY(k * 0.7);
+    g.translate(Math.cos(a) * r, -0.5 + t * 1.2 + Math.sin(k * 2.1) * 0.08, Math.sin(a) * r);
     parts.push(g);
   }
-  const g = mergeGeometries(parts);
+  parts.push(new THREE.OctahedronGeometry(0.2, 0));
+  const g = mergeGeometries(parts.map((p) => (p.index ? p.toNonIndexed() : p)));
   g.computeVertexNormals();
   return g;
 }

@@ -29,17 +29,20 @@ const lin = (hex: string) => {
 /** Banded sandstone colour for a world position (shared by terrain and rock props). */
 export const GLSL_ROCK = /* glsl */ `
 vec3 strataColor(vec3 p, float style) {
-  float warp = vnoise(p.xz * 0.018) * 2.6 + vnoise(p.xz * 0.11) * 0.6 + vnoise(p.xz * 0.5 + p.y) * 0.15;
-  float b = fract((p.y + warp) * 0.17);
-  vec3 red = ${lin('#a24a2a')}, orange = ${lin('#c26a38')}, cream = ${lin('#d39c6a')}, dark = ${lin('#86402a')}, pale = ${lin('#dcb488')};
-  vec3 c = mix(red, orange, smoothstep(0.0, 0.25, b));
-  c = mix(c, cream, smoothstep(0.35, 0.45, b) * (1.0 - smoothstep(0.55, 0.62, b)));
-  c = mix(c, dark, smoothstep(0.66, 0.7, b) * (1.0 - smoothstep(0.76, 0.84, b)));
-  c = mix(c, pale, smoothstep(0.9, 0.97, b) * 0.6);
-  if (style > 1.5 && style < 2.5) c = mix(c, ${lin('#6f5646')}, 0.65); // bedrock: duller, browner
-  if (style < 1.5) c = mix(c, ${lin('#c2a582')} * (0.9 + 0.2 * vnoise(p.xz * 0.3 + p.y * 0.2)), 0.82); // ruins: weathered pale stone
+  float warp = vnoise(p.xz * 0.018) * 2.6 + vnoise(p.xz * 0.11) * 0.6;
+  // Wadi Rum sandstone: dark red-brown at the foot, paler as it climbs, faint bedding
+  float hgt = smoothstep(18.0, 110.0, p.y + warp * 8.0);
+  vec3 c = mix(${lin('#8e4a2c')}, ${lin('#b8683a')}, smoothstep(-0.4, 0.6, vnoise(p.xz * 0.04 + p.y * 0.02)));
+  c = mix(c, ${lin('#d2ad84')}, hgt * 0.65);
+  float b = fract((p.y + warp) * 0.09);
+  c *= 1.0 + 0.07 * (smoothstep(0.4, 0.46, b) - smoothstep(0.52, 0.6, b));
+  // desert varnish: dark streaks running down the cliffs
+  float streak = vnoise(vec2((p.x + p.z) * 0.22, p.y * 0.012)) * 0.6 + vnoise(vec2((p.x - p.z) * 0.6, p.y * 0.035)) * 0.4;
+  c *= 1.0 - smoothstep(0.05, 0.75, streak) * 0.38;
+  if (style > 1.5 && style < 2.5) c = mix(c, ${lin('#6f5646')}, 0.55); // bedrock: duller, browner
+  if (style < 1.5) c = mix(c, ${lin('#b8ab98')} * (0.88 + 0.2 * vnoise(p.xz * 0.3 + p.y * 0.2)), 0.85); // weathered concrete / pale stone
   float grime = vnoise(p.xz * 0.6 + p.y * 0.3) * 0.5 + 0.5;
-  c *= 0.82 + 0.3 * grime;
+  c *= 0.84 + 0.26 * grime;
   return c;
 }
 `;
@@ -95,13 +98,13 @@ export function terrainMaterial(sunDir = new THREE.Vector3(-0.55, 0.32, 0.4).nor
 
         // --- sand
         float big = fbm(P.xz * 0.009);
-        vec3 sand = mix(${lin('#d39a5d')}, ${lin('#ebc28c')}, smoothstep(-0.35, 0.55, big));
+        vec3 sand = mix(${lin('#d4a272')}, ${lin('#efcb9e')}, smoothstep(-0.35, 0.55, big));
         // slip faces face downwind
         float lee = smoothstep(0.1, 0.8, dot(normalize(gN.xz + 1e-5), WIND)) * smoothstep(0.04, 0.3, slope);
-        sand = mix(sand, ${lin('#b06a3a')}, lee * 0.38);
+        sand = mix(sand, ${lin('#b5744a')}, lee * 0.34);
         sand = mix(sand, ${lin('#f6dcb0')}, smoothstep(12.0, 36.0, P.y) * 0.22 * (1.0 - lee));
         float sp = vnoise(P.xz * 0.011 + 40.0) * 0.6 + vnoise(P.xz * 0.05) * 0.4;
-        sand = mix(sand, ${lin('#c25e30')}, smoothstep(0.42, 0.8, sp) * 0.42);
+        sand = mix(sand, ${lin('#b8582c')}, smoothstep(0.45, 0.82, sp) * 0.4);
         // blowing sand streaming across the dunes
         float flow = vnoise(vec2(dot(P.xz, WIND) * 0.09 - uTime * 0.9, dot(P.xz, vec2(-WIND.y, WIND.x)) * 0.55));
         sand = mix(sand, ${lin('#f8e2bc')}, smoothstep(0.35, 0.9, flow) * 0.12 * smoothstep(250.0, 30.0, dist));
@@ -109,28 +112,18 @@ export function terrainMaterial(sunDir = new THREE.Vector3(-0.55, 0.32, 0.4).nor
 
         // --- road: compacted sand with worn racing lines
         float ln = lat / hw;
-        vec3 road = ${lin('#c29a70')} * (0.9 + 0.18 * vnoise(P.xz * 0.45));
+        // a caravan trail, not a road: drifts creep across and the edges are ragged
+        float drift0 = smoothstep(0.15, 0.7, vnoise(P.xz * 0.045 + 7.0) + 0.35 * vnoise(P.xz * 0.2)) * smoothstep(0.35, 1.0, abs(ln) + 0.25 * vnoise(P.xz * 0.1));
+        roadM *= 1.0 - drift0 * 0.85;
+        roadM *= 1.0 - smoothstep(0.75, 1.05, abs(ln) + vnoise(P.xz * 0.3) * 0.18) * 0.6;
+        vec3 road = mix(sand, ${lin('#bf9670')}, 0.7) * (0.92 + 0.14 * vnoise(P.xz * 0.45));
         float lanes = exp(-pow((abs(ln) - 0.36) / 0.14, 2.0));
         float streak = vnoise(vec2(lat * 2.6, along * 0.06)) * 0.5 + 0.5;
-        road = mix(road, ${lin('#8d6a4a')}, lanes * (0.3 + 0.3 * streak));
+        road = mix(road, ${lin('#9a7552')}, lanes * (0.22 + 0.25 * streak));
         float rut = smoothstep(0.82, 0.97, abs(ln));
-        road = mix(road, ${lin('#9a7250')}, rut * 0.6);
+        road = mix(road, sand, rut * 0.5);
         road = mix(road, ${lin('#6a4c34')}, step(0.8, vnoise(P.xz * 2.7)) * 0.35);
         road = mix(road, sand, smoothstep(0.25, 0.75, vnoise(P.xz * 0.08 + 9.0)) * 0.25 * (1.0 - lanes));
-
-        // start line + grid boxes
-        float dA = mod(along, uTrackLen);
-        if (dA < 3.2 && roadM > 0.5) {
-          float ch = mod(floor(lat / 1.6) + floor(dA / 1.6), 2.0);
-          road = mix(${lin('#1a1512')}, ${lin('#f2e8d8')}, ch);
-        }
-        float back = uTrackLen - dA;
-        if (back < 70.0 && back > 8.0) {
-          float slot = abs(fract((back - 10.5) / 14.0) * 14.0 - 1.5);
-          float side = abs(abs(lat) - 4.5);
-          if ((slot < 0.14 && side < 1.5) || (side > 1.35 && side < 1.5 && fract((back - 10.5) / 14.0) * 14.0 < 4.5))
-            road = mix(road, ${lin('#efe4d2')}, 0.85);
-        }
 
         // --- rock
         vec3 rock = strataColor(P, style);

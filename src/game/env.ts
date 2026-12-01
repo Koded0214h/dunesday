@@ -4,7 +4,7 @@ import { GLSL_NOISE } from './terrain';
 /** Golden-hour sun: low, warm, from the south-west. */
 export const SUN_DIR = new THREE.Vector3(-0.55, 0.3, 0.4).normalize();
 const SUN_COLOR = new THREE.Color('#ffc890');
-const FOG_COLOR = new THREE.Color('#e3b183');
+const FOG_COLOR = new THREE.Color('#dbb894');
 
 const v3 = (v: THREE.Vector3 | THREE.Color) =>
   v instanceof THREE.Color ? `vec3(${v.r.toFixed(4)}, ${v.g.toFixed(4)}, ${v.b.toFixed(4)})` : `vec3(${v.x.toFixed(4)}, ${v.y.toFixed(4)}, ${v.z.toFixed(4)})`;
@@ -71,14 +71,31 @@ function skyMaterial(sunScale: number) {
       uniform vec3 uSun; uniform float uTime, uSunScale;
       varying vec3 vDir;
       ${GLSL_NOISE}
+      vec3 moon(vec3 d, vec3 c, float r, float seed, vec3 col) {
+        float cs = dot(d, c);
+        if (cs < cos(r * 1.1)) return col;
+        vec3 xa = normalize(cross(vec3(0.0, 1.0, 0.0), c));
+        vec3 ya = cross(c, xa);
+        vec2 q = vec2(dot(d, xa), dot(d, ya)) / sin(r);
+        float rr = length(q);
+        float disc = 1.0 - smoothstep(0.94, 1.0, rr);
+        vec3 n = xa * q.x + ya * q.y - c * sqrt(max(0.0, 1.0 - rr * rr));
+        float lit = smoothstep(-0.2, 0.4, dot(n, uSun));
+        // dark markings: a clenched fist on the large moon, the desert mouse on the small one
+        float mare = smoothstep(0.05, 0.35, vnoise(q * 2.2 + seed) + 0.5 * vnoise(q * 5.0 + seed * 3.0));
+        vec3 albedo = mix(vec3(0.95, 0.92, 0.88), vec3(0.62, 0.6, 0.6), mare);
+        float day = smoothstep(-0.05, 0.25, d.y) * 0.85;
+        return mix(col, albedo * (0.55 + 0.75 * lit) * 1.25, disc * day);
+      }
       void main() {
         vec3 d = normalize(vDir);
         float h = d.y;
         float mu = dot(d, uSun);
         float t = pow(clamp(h, 0.0, 1.0), 0.5);
-        vec3 zenith = vec3(0.09, 0.22, 0.52);
-        vec3 mid = vec3(0.36, 0.52, 0.74);
-        vec3 horizon = vec3(1.0, 0.72, 0.46);
+        // Arrakis: a dusty, washed-out sky over a peach horizon
+        vec3 zenith = vec3(0.15, 0.27, 0.46);
+        vec3 mid = vec3(0.47, 0.56, 0.66);
+        vec3 horizon = vec3(0.98, 0.79, 0.6);
         vec3 col = mix(horizon, mid, smoothstep(0.0, 0.4, t));
         col = mix(col, zenith, smoothstep(0.35, 1.0, t));
         // warm forward scattering around the sun
@@ -87,7 +104,7 @@ function skyMaterial(sunScale: number) {
         // the opposite horizon goes rosy
         col += vec3(0.35, 0.18, 0.22) * pow(max(-mu, 0.0), 3.0) * (1.0 - t) * 0.5;
         // dust band hugging the horizon
-        col = mix(col, vec3(0.93, 0.66, 0.44), exp(-abs(h) * 11.0) * 0.6);
+        col = mix(col, vec3(0.93, 0.72, 0.52), exp(-abs(h) * 8.0) * 0.65);
         // high cirrus streaks, lit from the sun side
         if (h > 0.0) {
           vec2 uv = d.xz / (h + 0.18);
@@ -98,6 +115,9 @@ function skyMaterial(sunScale: number) {
           vec3 cc = mix(vec3(1.0, 0.88, 0.78), vec3(1.0, 0.58, 0.32), pow(max(mu, 0.0), 3.0)) * (0.95 + 0.8 * pow(max(mu, 0.0), 12.0));
           col = mix(col, cc, cir * 0.55);
         }
+        // the two moons of Arrakis, pale in the daytime sky
+        col = moon(d, normalize(vec3(0.52, 0.4, -0.52)), 0.055, 0.0, col);
+        col = moon(d, normalize(vec3(0.78, 0.27, -0.18)), 0.03, 7.0, col);
         // below the horizon: haze over sand (only seen in reflections)
         col = mix(col, vec3(0.78, 0.52, 0.32), smoothstep(0.0, -0.12, h));
         // sun disc

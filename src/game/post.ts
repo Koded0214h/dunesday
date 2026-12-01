@@ -74,7 +74,7 @@ const GradeShader = {
       // grade (linear HDR, before tone mapping): teal shadows, warm highlights, a bit more punch
       float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
       col = mix(col * vec3(0.9, 0.98, 1.1), col * vec3(1.07, 1.0, 0.9), smoothstep(0.03, 0.55, l));
-      col = max(mix(vec3(l), col, 1.14), 0.0);
+      col = max(mix(vec3(l), col, 1.05), 0.0);
       col = pow(col, vec3(1.04));
       // vignette + danger pulse
       col *= mix(1.0, 0.62, smoothstep(0.5, 1.15, r));

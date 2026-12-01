@@ -30,16 +30,21 @@ Reloading the game screen keeps the same code, and the phone reconnects by itsel
   Iron Maverick, Captain Valor, Thorvald, The Bulk, Black Viper, Hawkshot, Little Viper, Winter Wolf,
   Red Guardsman, Agent Valor, Glitch, Maskmaster, Sentinel.
 - **4 car classes**: Apex rally raider, Raptor trophy truck, Sandviper buggy, Mammoth monster rig.
-- **Khaldar Grand Loop** (~2.2 km): Sunspire Straight → the Great Dune and the Leap → Leviathan Graveyard
-  (giant ribs over the track) → Mesa Hairpin → Red Canyon (solid walls, natural arch) → Spice Flats
-  (geysers) → the Whoops → Ruins of Khaldar (jump through the ruined gate). Banked bends throughout.
+- **The Arrakeen Run** (~2.2 km), from the spaceport out into the deep desert and back:
+  Arrakeen Spaceport → the Minor Erg (dune climb and jump) → the Broken Land (through the ribs of a wrecked harvester)
+  → Sietch Tabr (hairpin round the Fremen mesa: hidden entrance, windtraps, watchers) → Shield Wall Pass (a sheer sandstone
+  slot with a natural arch) → the Bled (spice blows, spice seams, a working harvester) → Tanzerouft (open dunes)
+  → the Old Testing Station (brutalist ruins, jump through the gate). Banked bends throughout.
+- **Arrakis around you:** the Shield Wall across the northern horizon with the Arrakeen Keep at its foot, two moons,
+  a Coriolis storm building in the east, Wadi Rum-style jebels, ornithopters on patrol, a carryall that lifts the harvester
+  clear when a worm comes, thumpers drumming in the deep desert, and a worm cruising the dunes with Fremen riders.
 - 8 racers per race. When nobody is playing, the title screen runs an attract race with cinematic cameras.
 
 ## Mechanics
-- **Spice** = boost fuel. Collect the orange crystals and hold boost to burn it.
-- **Boost pads** (glowing chevrons) give a free burst. **Spice geysers** launch you and top up spice.
+- **Spice** = boost fuel. Collect the glowing melange motes and hold boost to burn it.
+- **Spice seams** (glowing veins in the sand) give a free rush. **Spice blows** erupt under you, launch you and top up spice.
 - **Water** = health. Worm hits, crashes and open sand drain it. Blue canisters refill it.
-- **Tremor** = worm attention. Speed on open sand fills it, and rock lowers it. When it's full, a worm hunts you.
+- **Wormsign** = worm attention. Speed on open sand fills it, and rock lowers it. When it's full, a worm hunts you.
   Watch for the travelling sand bulge, then the swirling vortex. Swerve, brake or boost to dodge, or reach rock to be safe.
   Rock sections (straight, graveyard, canyon, ruins) are marked as SAFE GROUND when you enter them.
 - Drift (hold while turning) charges a mini-turbo. Clean landings give a small boost.
@@ -61,7 +66,8 @@ src/game/world.ts    track layout, sections, banking, heightfield dunes, rock sa
 src/game/terrain.ts  procedural sand / road / rock shader
 src/game/env.ts      sky, height fog, sun, image-based lighting
 src/game/post.ts     bloom, sun glare, grading, speed blur
-src/game/props.ts    canyon walls, mesas, hoodoos, arches, skeleton, ruins, gantry, trackside furniture
+src/game/props.ts    canyon walls, jebels, Sietch Tabr, harvester wreck, testing station, Arrakeen gate, cairns, spice seams/blows
+src/game/dune.ts     Shield Wall, Arrakeen Keep, spaceport, ornithopters, harvester + carryall, worm riders, thumpers, storm
 src/game/cars.ts     the four car classes, wheels, liveries
 src/game/heroes.ts   driver roster, rig, costumes, poses
 src/game/car.ts      arcade buggy physics
