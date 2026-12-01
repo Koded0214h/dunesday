@@ -38,6 +38,28 @@ export class InputManager {
   }
 
   onAction(cb: (a: Action, source: InputSource) => void) { this.listeners.push(cb); }
+
+  /** Rumble connected controllers (Chrome/Edge dual-rumble; Firefox pulse; elsewhere silently nothing). */
+  rumble(strong: number, weak: number, ms: number) {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    const c = (v: number) => Math.max(0, Math.min(1, v));
+    for (const p of pads) {
+      if (!p) continue;
+      const g = p as Gamepad & { vibrationActuator?: { playEffect?: (t: string, o: object) => Promise<unknown> }; hapticActuators?: { pulse?: (v: number, ms: number) => void }[] };
+      if (g.vibrationActuator?.playEffect) g.vibrationActuator.playEffect('dual-rumble', { duration: ms, strongMagnitude: c(strong), weakMagnitude: c(weak) }).catch(() => {});
+      else g.hapticActuators?.[0]?.pulse?.(c(Math.max(strong, weak)), ms);
+    }
+  }
+
+  /** Play a phone-style vibration pattern (on, off, on, …) on the controller. `power` 0..1. */
+  rumblePattern(ms: number | number[], power: number) {
+    const segs = Array.isArray(ms) ? ms : [ms];
+    let at = 0;
+    segs.forEach((d, i) => {
+      if (i % 2 === 0) setTimeout(() => this.rumble(power, Math.min(1, power + 0.25), Math.max(40, d)), at);
+      at += d;
+    });
+  }
   fire(a: Action, source: InputSource = { type: 'local' }) { for (const l of this.listeners) l(a, source); }
 
   setPad(id: number, inp: RemoteInput) { this.pads.set(id, { inp, at: performance.now() }); }

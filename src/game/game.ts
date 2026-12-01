@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { World, SECTIONS, type Collider, mulberry32 } from './world';
-import { Car, MAX_SPICE, MAX_WATER, MAX_ARMOR, KO_TIME, SHIELD_TIME, emptyInput, type CarInput } from './car';
+import { Car, MAX_SPICE, MAX_WATER, SPICE_REGEN, SPICE_REGEN_DELAY, MAX_ARMOR, KO_TIME, SHIELD_TIME, emptyInput, type CarInput } from './car';
 import { Worm, type WormEvent } from './worm';
 import { Particles, TireTracks } from './fx';
 import { Hud, type Standing, type Viewport, type LobbyPlayer } from './hud';
@@ -134,7 +134,8 @@ export class Game {
   private startProgress = new Map<Car, number>();
   readonly isTouch = matchMedia('(pointer: coarse)').matches;
   /** Hooks the app layer (main.ts) uses to talk to phones. */
-  onHaptic: (lp: LocalPlayer, ms: number | number[]) => void = () => {};
+  /** `power` 0..1 sets controller rumble strength (phones just buzz). */
+  onHaptic: (lp: LocalPlayer, ms: number | number[], power: number) => void = () => {};
   onPhase: (p: Phase) => void = () => {};
   onLobbyChange: () => void = () => {};
 
@@ -1004,7 +1005,10 @@ export class Game {
       car.resetCooldown = Math.max(0, car.resetCooldown - dt);
       car.wormImmune = Math.max(0, car.wormImmune - dt);
       const lp = this.lpOf(car);
-      if (lp && car.boosting && !prevBoost && racing && lp.slot === 0) this.sfx.boost();
+      if (lp && car.boosting && !prevBoost && racing) {
+        if (lp.slot === 0) this.sfx.boost();
+        this.haptic(car, 80, 0.45); // kick as the boost lights
+      }
       this.trackProgress(car, dt);
       if (racing || lobby) this.resources(car, dt, racing);
     }
@@ -1033,9 +1037,9 @@ export class Game {
     this.hud.toast(text, kind, this.locals.indexOf(lp));
   }
 
-  private haptic(car: Car, ms: number | number[]) {
+  private haptic(car: Car, ms: number | number[], power = 0.5) {
     const lp = this.lpOf(car);
-    if (lp) this.onHaptic(lp, ms);
+    if (lp) this.onHaptic(lp, ms, power);
   }
 
   private trackProgress(car: Car, dt: number) {
@@ -1086,7 +1090,7 @@ export class Game {
         this.toast(lp, place === 1 ? 'VICTORY' : `FINISHED ${place}${place === 2 ? 'ND' : place === 3 ? 'RD' : 'TH'}`, 'good');
         if (this.locals.length === 1) this.hud.countdown(place === 1 ? 'VICTORY' : `${place}${place === 2 ? 'ND' : place === 3 ? 'RD' : 'TH'}`);
         this.sfx.lap();
-        this.haptic(car, [80, 60, 80]);
+        this.haptic(car, [80, 60, 80], 0.6);
         // when all of this screen's players are done, show live results while others finish
         if (this.locals.every((l) => !l.car || l.car.finished)) setTimeout(() => { if (!this.resultsFinal) this.showResults(false); }, 1800);
       }
@@ -1113,9 +1117,12 @@ export class Game {
       if (car.water <= 0 && car.dehydrated <= 0) {
         car.dehydrated = 2.2;
         car.water = 40;
-        if (lp) { this.toast(lp, 'DEHYDRATED', 'bad'); this.haptic(car, 300); }
+        if (lp) { this.toast(lp, 'DEHYDRATED', 'bad'); this.haptic(car, 300, 0.4); }
       }
     }
+    // spice recharges slowly once you've stopped boosting for a moment
+    car.boostIdle = car.input.boost ? 0 : car.boostIdle + dt;
+    if (racing && car.boostIdle > SPICE_REGEN_DELAY && car.spice < MAX_SPICE && car.koT <= 0) car.spice = Math.min(MAX_SPICE, car.spice + SPICE_REGEN * dt);
     if (car.driftBoosted) {
       car.driftBoosted = false;
       if (lp && car.miniBoost > 0.9) { this.toast(lp, 'DRIFT BOOST!', 'good'); car.score += 25; }
@@ -1259,12 +1266,12 @@ export class Game {
     if (victim) {
       victim.cam.shake = 1.2;
       this.toast(victim, cause === 'worm' ? 'THE WORM GOT YOU' : by ? `KNOCKED OUT BY ${by.style.name.toUpperCase()}` : 'KNOCKED OUT', 'bad');
-      this.haptic(car, [200, 60, 300]);
+      this.haptic(car, [200, 60, 300], 1);
     }
     if (hitter && by) {
       by.score += 300;
       this.toast(hitter, `KNOCKOUT! ${car.style.name.toUpperCase()} IS OUT`, 'good');
-      this.haptic(by, [60, 40, 60]);
+      this.haptic(by, [60, 40, 60], 0.7);
     }
     if (!victim && !hitter) this.hud.toast(cause === 'worm' ? `The worm got ${car.style.name}` : `${by ? by.style.name : 'Someone'} knocked out ${car.style.name}`, 'info');
   }
@@ -1312,7 +1319,7 @@ export class Game {
               if (!c.local) continue;
               c.water -= 2;
               const lp = this.lpOf(c);
-              if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.35); this.haptic(c, 40); this.sfx.hit(); c.score += 50; }
+              if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.35); this.haptic(c, 60 + Math.min(80, -rel * 3), Math.min(1, 0.4 - rel / 30)); this.sfx.hit(); c.score += 50; }
             }
           }
         }
@@ -1334,7 +1341,7 @@ export class Game {
           if (vn < -12) {
             car.water -= 3;
             const lp = this.lpOf(car);
-            if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.5); this.haptic(car, 60); this.sfx.hit(); }
+            if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.5); this.haptic(car, 90, 0.85); this.sfx.hit(); }
           }
         }
       }
@@ -1357,7 +1364,7 @@ export class Game {
         car.vel.x *= 0.96; car.vel.z *= 0.96;
         for (let q = 0; q < 6; q++) this.fx.emit(car.pos.x + rgt.x * sgn * 2, car.pos.y + 0.8, car.pos.z + rgt.z * sgn * 2, (Math.random() - 0.5) * 8, Math.random() * 5, (Math.random() - 0.5) * 8, SPICE_GLOW, 1, 0.25, 0.35, { gravity: 16 });
         const lp = this.lpOf(car);
-        if (vn > 10) { car.water -= 2; if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.4); this.sfx.hit(); this.haptic(car, 50); } }
+        if (vn > 10) { car.water -= 2; if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.4); this.sfx.hit(); this.haptic(car, 70, 0.65); } }
       }
     }
   }
@@ -1382,7 +1389,7 @@ export class Game {
           this.toast(lp, 'BOOST!', 'good');
           this.sfx.boost();
           if (lp === this.locals[0]) this.flash = 0.18;
-          this.haptic(car, 40);
+          this.haptic(car, 90, 0.5);
           car.score += 10;
         }
       }
@@ -1416,7 +1423,7 @@ export class Game {
         car.grounded = false;
         car.spice = Math.min(MAX_SPICE, car.spice + 18);
         const lp = this.lpOf(car);
-        if (lp && this.phase === 'race') { this.toast(lp, 'SPICE GEYSER!', 'good'); lp.cam.shake = 0.5; this.haptic(car, [60, 40, 90]); car.score += 40; this.sfx.boost(); }
+        if (lp && this.phase === 'race') { this.toast(lp, 'SPICE GEYSER!', 'good'); lp.cam.shake = 0.5; this.haptic(car, [60, 40, 90], 0.7); car.score += 40; this.sfx.boost(); }
       }
     }
   }
@@ -1430,7 +1437,7 @@ export class Game {
         if (dx * dx + dz * dz + dy * dy > 10) continue;
         it.respawn = 7;
         car.spice = Math.min(MAX_SPICE, car.spice + 9);
-        if (this.lpOf(car)) { this.sfx.spice(); car.score += 5; this.haptic(car, 12); }
+        if (this.lpOf(car)) { this.sfx.spice(); car.score += 5; this.haptic(car, 15, 0.15); }
         for (let k = 0; k < 18; k++) this.fx.emit(it.pos.x, it.pos.y, it.pos.z, (Math.random() - 0.5) * 10, Math.random() * 8, (Math.random() - 0.5) * 10, SPICE_GLOW, 1, 0.5 + Math.random() * 0.5, 0.7, { gravity: 10, grow: 0.5 });
         break;
       }
@@ -1445,7 +1452,7 @@ export class Game {
         w.mesh.visible = false;
         car.water = Math.min(MAX_WATER, car.water + 35);
         const lp = this.lpOf(car);
-        if (lp) { this.sfx.water(); this.toast(lp, '+WATER', 'info'); this.haptic(car, 30); }
+        if (lp) { this.sfx.water(); this.toast(lp, '+WATER', 'info'); this.haptic(car, 30, 0.3); }
         for (let k = 0; k < 24; k++) this.fx.emit(w.pos.x, w.pos.y, w.pos.z, (Math.random() - 0.5) * 8, Math.random() * 10, (Math.random() - 0.5) * 8, WATER_GLOW, 1, 0.6, 0.9, { gravity: 14, grow: 0.6 });
         break;
       }
@@ -1519,7 +1526,7 @@ export class Game {
     lp.breachDist = 999;
     if (this.phase === 'race') {
       this.toast(lp, 'WORMSIGN!', 'bad');
-      this.haptic(car!, [120, 80, 120, 80, 200]);
+      this.haptic(car!, [120, 80, 120, 80, 200], 0.5);
     }
   }
 
@@ -1538,7 +1545,7 @@ export class Game {
       lp.wasHit = true;
       this.toast(lp, 'SWALLOWED… ALMOST', 'bad');
       this.sfx.hit();
-      this.haptic(car, [250, 60, 250]);
+      this.haptic(car, [250, 60, 250], 1);
     }
   }
 
@@ -1554,7 +1561,7 @@ export class Game {
 
   private wormBreach(at: THREE.Vector3, colossal: boolean) {
     if (colossal) {
-      for (const lp of this.locals) { lp.cam.shake = Math.max(lp.cam.shake, 0.35); if (lp.car) this.haptic(lp.car, [200, 100, 400]); }
+      for (const lp of this.locals) { lp.cam.shake = Math.max(lp.cam.shake, 0.35); if (lp.car) this.haptic(lp.car, [200, 100, 400], 0.6); }
       this.sfx.roar();
       if (this.phase === 'race') this.hud.toast('LEVIATHAN!', 'bad');
       return;
@@ -1564,7 +1571,7 @@ export class Game {
       const d = at.distanceTo(lp.car.pos);
       if (lp.hunted && !this.worm.ambient) lp.breachDist = d;
       lp.cam.shake = Math.max(lp.cam.shake, Math.max(0, 1.2 - d / 150));
-      if (d < 120) this.haptic(lp.car, Math.round(300 * (1 - d / 120)) + 50);
+      if (d < 120) this.haptic(lp.car, Math.round(300 * (1 - d / 120)) + 50, 1 - d / 160);
     }
     const d0 = this.player ? at.distanceTo(this.player.pos) : 999;
     if (d0 < 260) this.sfx.roar();
@@ -1610,6 +1617,7 @@ export class Game {
   }
 
   frame(dtRaw: number) {
+    dtRaw = Math.max(0, dtRaw);
     const dt = Math.min(0.1, dtRaw);
     this.adaptQuality(dtRaw);
     this.update(dt, Math.min(1, dtRaw)); // countdown follows the real clock even on a slow screen
@@ -1657,6 +1665,7 @@ export class Game {
     const view = this.locals[0]?.cam.cam;
     if (view) this.env.update(view, this.selecting ? this.showroom.spot : this.focusCar()?.pos ?? view.position, this.time);
     this.updateHud();
+    this.boostRumble();
     const p = this.player;
     const lobbyCar = this.phase === 'lobby' && !this.selecting ? this.focusCar() : undefined;
     if (lobbyCar) this.sfx.engine(lobbyCar.speed, lobbyCar.boosting, true, 0.45); // the attract race, quietly
@@ -1671,6 +1680,17 @@ export class Game {
     }
   }
 
+  /** Controllers hum while their car is boosting (refreshed a few times a second). */
+  private rumbleAt = 0;
+  private boostRumble() {
+    const now = performance.now();
+    if (now - this.rumbleAt < 110 || this.phase !== 'race' || this.paused) return;
+    const lp = this.locals.find((l) => l.source.type === 'local' && l.car?.boosting && l.car.koT <= 0);
+    if (!lp) return;
+    this.rumbleAt = now;
+    this.input.rumble(0.12, 0.32, 150);
+  }
+
   private tickCountdown(dt: number) {
     this.countT -= dt;
     // five pairs of start lights come on one by one, then go out: GO
@@ -1681,12 +1701,12 @@ export class Game {
       this.lastCount = c;
       this.hud.countdown(String(c));
       this.sfx.count(false);
-      for (const lp of this.locals) this.onHaptic(lp, 40);
+      for (const lp of this.locals) this.onHaptic(lp, 40, 0.3);
     }
     if (this.countT <= 0.6) {
       this.hud.countdown('GO!');
       this.sfx.count(true);
-      for (const lp of this.locals) this.onHaptic(lp, 120);
+      for (const lp of this.locals) this.onHaptic(lp, 120, 0.7);
       this.flash = 0.25;
       this.setPhase('race');
       this.hud.showTouch(this.isTouch && this.locals.some((l) => l.source.type === 'local'));
@@ -1798,7 +1818,7 @@ export class Game {
           const lp = this.lpOf(car);
           if (lp && this.phase === 'race') {
             lp.cam.shake = Math.max(lp.cam.shake, Math.min(0.6, air * 0.4));
-            this.haptic(car, Math.round(40 + air * 40));
+            this.haptic(car, Math.round(40 + air * 40), Math.min(1, 0.3 + air * 0.35));
             if (car.stunned <= 0) { car.score += 15; if (air > 0.8) this.toast(lp, air > 1.6 ? 'MEGA AIR!' : 'BIG AIR!', 'good'); }
           }
         }

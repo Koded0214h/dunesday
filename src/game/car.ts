@@ -37,6 +37,8 @@ export const BOOST_EXTRA = 16;
 export const SPICE_BURN = 24; // per second while boosting
 export const MAX_SPICE = 100;
 export const MAX_WATER = 100;
+export const SPICE_REGEN = 3.5; // per second, once you've stopped boosting for a moment
+export const SPICE_REGEN_DELAY = 1.5;
 export const MAX_ARMOR = 100;
 export const KO_TIME = 2.2; // seconds out of action before the respawn
 export const SHIELD_TIME = 3; // can't be knocked out again right after a respawn
@@ -85,6 +87,8 @@ export class Car {
   spin = 0; // visual spin during stun
   landingKick = 0;
   driftBoosted = false;
+  /** Seconds since the boost button was last held (spice recharges after a short pause). */
+  boostIdle = 0;
 
   // race state
   lap = 0;

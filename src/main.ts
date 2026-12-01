@@ -131,9 +131,10 @@ function sendTrack(padId: number) {
   session.send({ t: 'track', pts, rocks: game.world.rockZones.map((r) => [Math.round(r.x), Math.round(r.z), r.r]) }, padId);
 }
 
-game.onHaptic = (lp: LocalPlayer, ms) => {
-  if (lp.source.type === 'pad') session.send({ t: 'hap', ms }, lp.source.id);
-  else if (game.isTouch) navigator.vibrate?.(ms);
+game.onHaptic = (lp: LocalPlayer, ms, power) => {
+  if (lp.source.type === 'pad') { session.send({ t: 'hap', ms }, lp.source.id); return; }
+  if (game.isTouch) navigator.vibrate?.(ms);
+  game.input.rumblePattern(ms, power); // a gamepad plugged into this screen
 };
 game.onPhase = (phase) => {
   for (const lp of game.locals) if (lp.source.type === 'pad') session.send({ t: 'phase', phase }, lp.source.id);
@@ -160,9 +161,10 @@ setInterval(() => {
 }, 100);
 
 // ---- Main loop -------------------------------------------------------------
-let last = performance.now();
+let last = -1;
 game.renderer.setAnimationLoop((now) => {
-  const dt = (now - last) / 1000;
+  // the first frame's timestamp can predate `last` (slow start-up): never feed the game a negative step
+  const dt = last < 0 ? 0 : Math.max(0, (now - last) / 1000);
   last = now;
   game.frame(dt);
 });
