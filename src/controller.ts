@@ -32,7 +32,8 @@ $('connect').addEventListener('click', async () => {
   const code = codeInput.value.trim().toUpperCase();
   if (code.length !== 4) { $('err').textContent = 'Enter the 4-letter code shown on the game screen'; return; }
   localStorage.setItem('dunesday-code', code);
-  if (mode === 'tilt') await enableMotion();
+  // Never let a sensor problem stop the phone from connecting.
+  if (mode === 'tilt') await enableMotion().catch(() => setMode('buttons'));
   await goFullscreen();
   try { wakeLock = await (navigator as unknown as { wakeLock: { request: (t: string) => Promise<typeof wakeLock> } }).wakeLock.request('screen'); } catch { /* optional */ }
   connect(code);
@@ -96,6 +97,12 @@ function act(a: 'start' | 'reset' | 'pause') {
 // ---------------------------------------------------------------------------
 
 async function enableMotion() {
+  // Phones only expose motion sensors on secure (HTTPS) pages.
+  if (typeof DeviceMotionEvent === 'undefined') {
+    setMode('buttons');
+    flash(window.isSecureContext ? 'No gyro found — using buttons' : 'Tilt needs HTTPS (npm run dev) — using buttons');
+    return;
+  }
   const DME = DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> };
   if (typeof DME.requestPermission === 'function') {
     try {
@@ -239,6 +246,7 @@ function renderState(m: { phase: string; pos: number; tot: number; lap: number; 
 }
 
 function onPhase(phase: string) {
+  if (phase === 'select') flash('Tilt or ◀ ▶ to pick a driver · START to race');
   if (phase === 'countdown') { zero = tiltAngle; flash('Hold steady…'); }
   if (phase === 'race') flash('GO!');
   if (phase === 'results') flash('Finished! Press START to race again');

@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import * as THREE from 'three';
 import { Game } from './game/game';
 import { HostLink, controllerUrl } from './net';
 
@@ -9,6 +10,22 @@ const game = new Game(canvas, ui);
 // ---- Phone controller pairing ----------------------------------------------
 const link = new HostLink();
 let primary: number | null = null; // the phone that drives the player car
+let primaryAt = 0;
+
+/**
+ * Lets a phone drive the player car. The current primary keeps control while it is
+ * connected and sending; otherwise the phone that is actually sending takes over. This
+ * stops a dropped connection (whose leave event we missed) from locking out the real phone.
+ */
+function claim(id: number) {
+  const now = performance.now();
+  if (primary === null || primary === id || !link.controllers.has(primary) || now - primaryAt > 1000) {
+    primary = id;
+    primaryAt = now;
+    return true;
+  }
+  return false;
+}
 
 link
   .on('room', async (code) => {
@@ -30,8 +47,8 @@ link
       }
     }
   })
-  .on('input', (id, inp) => { if (id === primary) game.input.setRemote(inp); })
-  .on('action', (id, a) => { if (id === primary) { game.sfx.unlock(); game.input.fire(a); } })
+  .on('input', (id, inp) => { if (claim(id)) game.input.setRemote(inp); })
+  .on('action', (id, a) => { if (claim(id)) { game.sfx.unlock(); game.input.fire(a); } })
   .on('status', (s) => { if (s === 'closed') game.hud.setPairStatus('Reconnecting to relay…', false); });
 link.connect();
 
@@ -66,7 +83,8 @@ if (new URLSearchParams(location.search).has('probe')) {
 } else if (new URLSearchParams(location.search).has('demo')) {
   game.autopilot = true;
   setTimeout(() => {
-    game.action('start');
+    game.action('start'); // title → driver select
+    game.action('start'); // select → race
     const ff = Number(new URLSearchParams(location.search).get('ff') || 0);
     if (ff) game.fastForward(ff);
     const worm = Number(new URLSearchParams(location.search).get('worm') || 0);
@@ -75,4 +93,4 @@ if (new URLSearchParams(location.search).has('probe')) {
 }
 
 // Expose for debugging in the console
-(window as unknown as { game: Game }).game = game;
+Object.assign(window as object, { game, THREE });
