@@ -1,69 +1,146 @@
-import type { RemoteInput, Action } from './game/input';
+/** Client side of the session relay (see server/relay.ts). Works for both displays and pads. */
 
-type HostEvents = {
-  room: (code: string) => void;
-  join: (id: number) => void;
-  leave: (id: number) => void;
-  input: (id: number, inp: RemoteInput) => void;
-  action: (id: number, a: Action) => void;
-  status: (s: 'connecting' | 'open' | 'closed') => void;
+const DEBUG = new URLSearchParams(location.search).has('debug');
+
+export type Kind = 'display' | 'pad';
+export interface Member { id: number; kind: Kind; parent: number | null; name: string; online: boolean }
+export type To = number | 'displays' | 'room' | 'parent';
+
+type Events = {
+  welcome: (id: number, room: string) => void;
+  members: (list: Member[], leader: number | null) => void;
+  msg: (from: number, m: any) => void;
+  status: (s: 'connecting' | 'open' | 'closed' | 'error', detail?: string) => void;
 };
 
-/** Game-screen side of the phone-controller relay. Reconnects automatically. */
-export class HostLink {
-  code = '';
-  controllers = new Set<number>();
+export class Session {
+  id = 0;
+  room = '';
+  leader: number | null = null;
+  members: Member[] = [];
+  open = false;
   private ws: WebSocket | null = null;
-  private h: Partial<HostEvents> = {};
+  private h: { [K in keyof Events]?: Events[K][] } = {};
+  private closedByUs = false;
+  private retry = 0;
 
-  on<K extends keyof HostEvents>(k: K, fn: HostEvents[K]) { this.h[k] = fn; return this; }
+  constructor(readonly kind: Kind, private opts: { room?: string; display?: number; name?: string; storageKey?: string } = {}) {
+    const saved = this.storageKey ? sessionStorage.getItem(this.storageKey) : null;
+    if (saved && !opts.room) {
+      try {
+        const s = JSON.parse(saved);
+        this.opts.room = s.room;
+        this.id = s.id;
+      } catch { /* ignore */ }
+    }
+  }
+
+  private get storageKey() { return this.opts.storageKey; }
+
+  on<K extends keyof Events>(k: K, fn: Events[K]) { (this.h[k] ??= []).push(fn as never); return this; }
+  private emit<K extends keyof Events>(k: K, ...a: Parameters<Events[K]>) { for (const f of this.h[k] ?? []) (f as (...x: unknown[]) => void)(...a); }
+
+  /** Trying to join a specific session but not in it yet. */
+  get joining() { return !this.open && !!this.opts.room; }
+
+  /** The leader runs AI/worm/race flow. When offline, everyone is their own leader. */
+  get isLeader() { return !this.open || this.leader === null || this.leader === this.id; }
+  get displays() { return this.members.filter((m) => m.kind === 'display'); }
+  padsOf(displayId: number) { return this.members.filter((m) => m.kind === 'pad' && m.parent === displayId && m.online); }
 
   connect() {
-    this.h.status?.('connecting');
+    this.closedByUs = false;
+    this.emit('status', 'connecting');
+    const p = new URLSearchParams({ role: this.kind });
+    if (this.opts.room) p.set('room', this.opts.room);
+    if (this.id) p.set('rid', String(this.id));
+    if (this.opts.display) p.set('d', String(this.opts.display));
+    if (this.opts.name) p.set('name', this.opts.name);
+    p.set('tok', deviceToken(this.kind));
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const want = this.code || sessionStorage.getItem('dunesday-room') || '';
-    const ws = new WebSocket(`${proto}://${location.host}/relay?role=host&want=${want}`);
+    const ws = new WebSocket(`${proto}://${location.host}/relay?${p}`);
     this.ws = ws;
-    ws.onopen = () => this.h.status?.('open');
+    ws.onopen = () => {
+      this.retry = 0;
+      if (DEBUG) console.log('[session] open', ws.url);
+      // watchdog: an open socket that never gets a welcome is reconnected
+      setTimeout(() => { if (this.ws === ws && !this.open && ws.readyState === WebSocket.OPEN) ws.close(); }, 3000);
+    };
+    ws.onerror = () => { if (DEBUG) console.log('[session] socket error'); };
     ws.onclose = () => {
-      this.h.status?.('closed');
-      this.controllers.clear();
-      setTimeout(() => this.connect(), 2000);
+      const was = this.open;
+      this.open = false;
+      if (this.ws !== ws || this.closedByUs) return;
+      this.emit('status', 'closed');
+      if (was || this.retry < 30) setTimeout(() => this.connect(), Math.min(4000, 800 + this.retry++ * 400));
     };
     ws.onmessage = (ev) => {
       let msg: any;
       try { msg = JSON.parse(ev.data); } catch { return; }
+      if (DEBUG && msg.t !== 'm') console.log('[session]', this.kind, msg.t, JSON.stringify(msg).slice(0, 160));
       switch (msg.t) {
-        case 'room':
-          this.code = msg.code;
-          sessionStorage.setItem('dunesday-room', msg.code);
-          this.h.room?.(msg.code);
+        case 'welcome':
+          this.id = msg.id;
+          this.room = msg.room;
+          this.leader = msg.leader;
+          this.opts.room = msg.room;
+          this.open = true;
+          if (this.storageKey) sessionStorage.setItem(this.storageKey, JSON.stringify({ room: msg.room, id: msg.id }));
+          this.emit('status', 'open');
+          this.emit('welcome', msg.id, msg.room);
           break;
-        case 'ctrl-joined': this.controllers.add(msg.id); this.h.join?.(msg.id); break;
-        case 'ctrl-left': this.controllers.delete(msg.id); this.h.leave?.(msg.id); break;
-        case 'c': {
-          const m = msg.m;
-          if (m?.t === 'in') this.h.input?.(msg.id, m);
-          else if (m?.t === 'act') this.h.action?.(msg.id, m.a);
+        case 'members':
+          this.members = msg.list;
+          this.leader = msg.leader;
+          this.emit('members', msg.list, msg.leader);
           break;
-        }
+        case 'm':
+          this.emit('msg', msg.from, msg.m);
+          break;
+        case 'error':
+          this.emit('status', 'error', msg.msg);
+          this.closedByUs = this.retry > 20; // keep retrying for a while (host may be reloading)
+          break;
       }
     };
   }
 
-  send(msg: unknown) {
-    if (this.ws?.readyState === WebSocket.OPEN && this.controllers.size) this.ws.send(JSON.stringify(msg));
+  /** Leave this session and join (or create, if `room` is empty) another one. */
+  switchRoom(room: string) {
+    this.closedByUs = true;
+    this.ws?.close();
+    this.opts.room = room.toUpperCase();
+    this.id = 0;
+    this.open = false;
+    this.members = [];
+    if (this.storageKey) sessionStorage.removeItem(this.storageKey);
+    this.connect();
+  }
+
+  send(m: unknown, to: To = this.kind === 'pad' ? 'parent' : 'displays') {
+    if (this.ws?.readyState === WebSocket.OPEN && this.open) this.ws.send(JSON.stringify({ to, m }));
   }
 }
 
-export async function controllerUrl(code: string) {
-  let host = location.host;
-  if (/^(localhost|127\.|\[::1\])/.test(location.hostname)) {
-    try {
-      const r = await fetch('/api/lan');
-      const { ips } = (await r.json()) as { ips: string[] };
-      if (ips[0]) host = `${ips[0]}:${location.port}`;
-    } catch { /* fall back to current host */ }
+/** Best LAN host for links/QR codes (when the page itself was opened on localhost). */
+export async function lanHosts(): Promise<string[]> {
+  if (!/^(localhost|127\.|\[::1\])/.test(location.hostname)) return [location.host];
+  try {
+    const r = await fetch('/api/lan');
+    const { ips } = (await r.json()) as { ips: string[] };
+    if (ips.length) return ips.map((ip) => `${ip}:${location.port}`);
+  } catch { /* fall back */ }
+  return [location.host];
+}
+
+/** Random id that stays with this device (per role), so reconnects keep the same player. */
+function deviceToken(kind: Kind) {
+  const key = `dunesday-tok-${kind}`;
+  let t = '';
+  try { t = (kind === 'pad' ? localStorage : sessionStorage).getItem(key) || ''; } catch { /* private mode */ }
+  if (!t) {
+    t = Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, '0')).join('');
+    try { (kind === 'pad' ? localStorage : sessionStorage).setItem(key, t); } catch { /* ignore */ }
   }
-  return `${location.protocol}//${host}/controller.html?room=${code}`;
+  return t;
 }

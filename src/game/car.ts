@@ -14,6 +14,15 @@ export const emptyInput = (): CarInput => ({ steer: 0, throttle: 0, brake: 0, dr
 
 export interface CarStyle { name: string; primary: string; secondary: string; helmet: string }
 
+/** Snapshot of a car sent over the network. */
+export interface NetState {
+  x: number; y: number; z: number; vx: number; vy: number; vz: number;
+  yaw: number; yawRate: number; steer: number;
+  boosting: boolean; drifting: boolean; grounded: boolean; stunned: boolean;
+  lap: number; idx: number; finished: boolean; finishTime: number;
+  heat: number; water: number; spice: number; at: number;
+}
+
 const GRAVITY = 24; // heavier than real life — snappier jumps
 const SURFACE: Record<Surface, { top: number; grip: number; drag: number }> = {
   track: { top: 38, grip: 9, drag: 0.12 },
@@ -67,6 +76,15 @@ export class Car {
   finishTime = 0;
   offTrackTime = 0;
   score = 0;
+  // checkpoint sectors: a lap only counts if you passed them in order
+  sector = 0;
+  nextSector = 0;
+  wormImmune = 0; // seconds of grace after a respawn/hit
+  resetCooldown = 0;
+  stuckT = 0;
+  edgeT = 0;
+  /** Latest state received over the network (remote cars only). */
+  net: NetState | null = null;
 
   input: CarInput = emptyInput();
   readonly up = new THREE.Vector3(0, 1, 0);
@@ -78,9 +96,19 @@ export class Car {
   topMul = 1; // AI skill / rubber-banding
   private visLift = 0;
 
-  constructor(readonly style: CarStyle, readonly isPlayer: boolean) {
+  /**
+   * @param id     stable id shared across the session (e.g. "3:0" = display 3, player 0; "ai:2")
+   * @param human  driven by a person (vs AI)
+   * @param local  simulated on this device (false = mirrored from the network)
+   */
+  constructor(readonly id: string, readonly style: CarStyle, readonly human: boolean, public local: boolean) {
     this.model = buildBuggy(style.primary, style.secondary, style.helmet);
+    this.tag = buildNameTag(style.name, style.primary, human);
+    this.model.root.add(this.tag);
   }
+
+  /** Floating name label above the car (hidden in the driver's own view). */
+  readonly tag: THREE.Sprite;
 
   get forward() { return _f.set(Math.sin(this.yaw), 0, Math.cos(this.yaw)); }
   get speed() { return Math.hypot(this.vel.x, this.vel.z); }
@@ -201,11 +229,13 @@ export class Car {
     if (this.stunned > 0) this.spin += this.yawRate * dt;
 
     // Integrate
-    const prevGround = ground;
+    const prevCentre = world.height(this.pos.x, this.pos.z);
     this.pos.x += this.vel.x * dt;
     this.pos.z += this.vel.z * dt;
     const newGround = this.groundAt(world, this.pos.x, this.pos.z);
-    const slopeVy = (newGround - prevGround) / dt;
+    // vertical follow speed from the centre height (smooth), not the 4-wheel max (which jumps
+    // when the supporting axle switches and caused micro-hops)
+    const slopeVy = Math.max(-30, Math.min(18, (world.height(this.pos.x, this.pos.z) - prevCentre) / dt));
     this.vy -= GRAVITY * dt;
     this.pos.y += this.vy * dt;
     if (this.pos.y <= newGround) {
@@ -227,6 +257,64 @@ export class Car {
     const lim = 470;
     if (Math.abs(this.pos.x) > lim) { this.pos.x = Math.sign(this.pos.x) * lim; this.vel.x *= -0.3; }
     if (Math.abs(this.pos.z) > lim) { this.pos.z = Math.sign(this.pos.z) * lim; this.vel.z *= -0.3; }
+  }
+
+  /** Follow the latest network snapshot (remote cars): extrapolate a little, then ease toward it. */
+  applyNet(dt: number, world: World) {
+    const n = this.net;
+    if (!n) return;
+    const age = Math.min(0.25, (performance.now() - n.at) / 1000);
+    const tx = n.x + n.vx * age, tz = n.z + n.vz * age;
+    const k = 1 - Math.exp(-14 * dt);
+    if ((tx - this.pos.x) ** 2 + (tz - this.pos.z) ** 2 > 30 * 30) {
+      this.pos.set(tx, n.y, tz); // teleport (respawn)
+    } else {
+      this.pos.x += (tx - this.pos.x) * k;
+      this.pos.z += (tz - this.pos.z) * k;
+      this.pos.y += (n.y + n.vy * age - this.pos.y) * k;
+    }
+    const g = this.groundAt(world, this.pos.x, this.pos.z);
+    if (this.pos.y < g) this.pos.y = g;
+    this.vel.set(n.vx, 0, n.vz);
+    this.vy = n.vy;
+    let dy = n.yaw + n.yawRate * age - this.yaw;
+    dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+    this.yaw += dy * k;
+    this.yawRate = n.yawRate;
+    this.input.steer = n.steer;
+    this.boosting = n.boosting;
+    this.drifting = n.drifting;
+    this.grounded = n.grounded;
+    this.stunned = n.stunned ? 0.5 : 0;
+    this.lap = n.lap;
+    this.idx = n.idx;
+    this.finished = n.finished;
+    this.finishTime = n.finishTime;
+    this.heat = n.heat;
+    this.water = n.water;
+    this.spice = n.spice;
+  }
+
+  snapshot(): (number | string)[] {
+    const flags = (this.boosting ? 1 : 0) | (this.drifting ? 2 : 0) | (this.grounded ? 4 : 0) | (this.finished ? 8 : 0) | (this.stunned > 0 ? 16 : 0);
+    const r = (v: number, p = 100) => Math.round(v * p) / p;
+    return [this.id, r(this.pos.x), r(this.pos.y), r(this.pos.z), r(this.vel.x), r(this.vy), r(this.vel.z),
+      r(this.yaw, 1000), r(this.yawRate, 1000), r(this.input.steer), flags, this.lap, this.idx,
+      r(this.finishTime), Math.round(this.heat), Math.round(this.water), Math.round(this.spice)];
+  }
+
+  static parseSnapshot(a: (number | string)[]): { id: string; s: NetState } {
+    const f = a[10] as number;
+    return {
+      id: a[0] as string,
+      s: {
+        x: a[1] as number, y: a[2] as number, z: a[3] as number, vx: a[4] as number, vy: a[5] as number, vz: a[6] as number,
+        yaw: a[7] as number, yawRate: a[8] as number, steer: a[9] as number,
+        boosting: !!(f & 1), drifting: !!(f & 2), grounded: !!(f & 4), finished: !!(f & 8), stunned: !!(f & 16),
+        lap: a[11] as number, idx: a[12] as number, finishTime: a[13] as number,
+        heat: a[14] as number, water: a[15] as number, spice: a[16] as number, at: performance.now(),
+      },
+    };
   }
 
   /** Update the visual model (call once per rendered frame). */
@@ -291,4 +379,42 @@ export class Car {
     const flag = m.body.getObjectByName('flag');
     if (flag) flag.rotation.y = Math.PI / 2 + Math.sin(performance.now() / 120 + this.pos.x) * 0.25;
   }
+}
+
+/** A camera-facing label with the driver's name, tinted with their livery colour. */
+function buildNameTag(name: string, color: string, human: boolean): THREE.Sprite {
+  const text = (name || '?').slice(0, 16);
+  const fs = 56, padX = 28, h = 84;
+  const c = document.createElement('canvas');
+  const ctx = c.getContext('2d')!;
+  const font = `800 ${fs}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  ctx.font = font;
+  const w = Math.ceil(ctx.measureText(text).width) + padX * 2 + 18;
+  c.width = w; c.height = h;
+  ctx.font = font;
+  // pill background
+  ctx.fillStyle = 'rgba(20, 14, 10, 0.62)';
+  const r = h / 2 - 6;
+  ctx.beginPath();
+  ctx.roundRect(3, 6, w - 6, h - 12, r);
+  ctx.fill();
+  // livery dot
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.arc(padX + 4, h / 2, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = human ? '#fff6e8' : 'rgba(255, 246, 232, 0.72)';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, padX + 22, h / 2 + 3);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false, toneMapped: false });
+  const s = new THREE.Sprite(mat);
+  const worldH = human ? 0.95 : 0.8;
+  s.scale.set(worldH * (w / h), worldH, 1);
+  s.position.set(0, 3.4, 0);
+  s.renderOrder = 10;
+  s.castShadow = false;
+  return s;
 }
