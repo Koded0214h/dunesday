@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#1d130c" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/controller.webmanifest" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <title>Dunesday Controller</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Michroma&family=Rajdhani:wght@500;600;700&display=swap" />
+  <link rel="stylesheet" href="/src/controller.css" />
+</head>
+<body>
+  <section id="join" class="screen">
+    <h1>DUNESDAY</h1>
+    <p class="sub">Phone controller</p>
+    <input id="code" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+    <div class="modes" id="modes">
+      <button class="opt" data-mode="tilt"><b>TILT</b><small>steer like a wheel</small></button>
+      <button class="opt" data-mode="buttons"><b>BUTTONS</b><small>◀ ▶ pads</small></button>
+      <button class="opt" data-mode="stick"><b>JOYSTICK</b><small>drag your thumb</small></button>
+    </div>
+    <button id="connect">CONNECT</button>
+    <p class="hint">Hold your phone sideways. You can switch steering mode any time.</p>
+    <p class="ios-tip hidden" id="iosTip">For true fullscreen on iPhone: tap <b>Share</b> → <b>Add to Home Screen</b>, then open it from there.</p>
+    <p class="err" id="err"></p>
+  </section>
+
+  <section id="pad" class="screen hidden">
+    <header>
+      <div class="stat"><b id="pos">–</b><span id="posT">/6</span></div>
+      <div class="stat lap">LAP <b id="lap">1</b>/<span id="laps">3</span></div>
+      <div class="bars">
+        <div class="bar spice"><i id="spice"></i></div>
+        <div class="bar water"><i id="water"></i></div>
+        <div class="bar heat"><i id="heat"></i></div>
+      </div>
+      <button class="mini" id="mode">TILT</button>
+      <button class="mini" id="cal">CENTER</button>
+      <button class="mini" id="inv">INVERT</button>
+      <button class="mini" id="reset">RESET</button>
+      <button class="mini start" id="start">START</button>
+    </header>
+    <div class="left">
+      <div class="wheel" id="wheel"><div class="spoke"></div><div class="hub"></div></div>
+      <div class="tpad" data-k="left">◀</div>
+      <div class="tpad" data-k="right">▶</div>
+      <div class="stick" id="stick"><div class="track"></div><div class="knob" id="knob"></div><span>drag left / right</span></div>
+    </div>
+    <div class="right">
+      <div class="btn brake" data-k="brake">BRAKE</div>
+      <div class="btn drift" data-k="drift">DRIFT</div>
+      <div class="btn boost" data-k="boost">BOOST</div>
+    </div>
+    <div class="danger" id="danger"></div>
+    <div class="banner" id="banner"></div>
+  </section>
+
+  <div id="rotate">↻ Rotate your phone sideways</div>
+  <script type="module" src="/src/controller.ts"></script>
+</body>
+</html>
