@@ -1,25 +1,32 @@
 import { emptyInput, type CarInput } from './car';
+import { TiltSteer } from '../tilt';
 
 export type Action = 'start' | 'reset' | 'pause';
 
 /** What a phone controller sends (see controller.ts). */
-export interface RemoteInput { s: number; b: number; d: number; x: number; g?: number }
+export interface RemoteInput { s: number; g?: number; b: number; d: number; x: number; a?: number }
+
+export type InputSource = { type: 'local' } | { type: 'pad'; id: number };
 
 /**
- * Merges every input source into one CarInput for the player.
- * Auto-accelerate is on for touch & phone controllers (like most mobile kart racers).
+ * Collects every input device on this screen. Each local player reads from one source:
+ *   local — keyboard + gamepad + on-screen touch (+ optional tilt when playing on a phone)
+ *   pad   — a specific phone controller
  */
 export class InputManager {
   private keys = new Set<string>();
   private touch = { left: false, right: false, drift: false, boost: false, brake: false };
-  remote: RemoteInput | null = null;
-  remoteAt = 0;
-  private listeners: ((a: Action) => void)[] = [];
+  private pads = new Map<number, { inp: RemoteInput; at: number }>();
+  private listeners: ((a: Action, source: InputSource) => void)[] = [];
   private padPrev: boolean[] = [];
+  readonly tilt = new TiltSteer();
+  useTilt = false;
+  /** Phone-only play: always accelerate (like most mobile racers). */
+  autoGas = false;
 
   constructor() {
     addEventListener('keydown', (e) => {
-      if (e.repeat) return;
+      if (e.repeat || (e.target as HTMLElement)?.tagName === 'INPUT') return;
       this.keys.add(e.code);
       if (e.code === 'Enter') this.fire('start');
       if (e.code === 'KeyR') this.fire('reset');
@@ -30,18 +37,19 @@ export class InputManager {
     addEventListener('blur', () => this.keys.clear());
   }
 
-  onAction(cb: (a: Action) => void) { this.listeners.push(cb); }
-  fire(a: Action) { for (const l of this.listeners) l(a); }
+  onAction(cb: (a: Action, source: InputSource) => void) { this.listeners.push(cb); }
+  fire(a: Action, source: InputSource = { type: 'local' }) { for (const l of this.listeners) l(a, source); }
 
-  setRemote(r: RemoteInput) { this.remote = r; this.remoteAt = performance.now(); }
-  get remoteActive() { return this.remote !== null && performance.now() - this.remoteAt < 1500; }
+  setPad(id: number, inp: RemoteInput) { this.pads.set(id, { inp, at: performance.now() }); }
+  dropPad(id: number) { this.pads.delete(id); }
+  padActive(id: number) { const p = this.pads.get(id); return !!p && performance.now() - p.at < 1500; }
 
-  /** Wire up the on-screen touch buttons (only shown on touch devices without a phone controller). */
+  /** Wire up the on-screen touch buttons (shown when playing directly on a phone). */
   bindTouch(root: HTMLElement) {
     const bind = (sel: string, key: keyof InputManager['touch']) => {
       const el = root.querySelector<HTMLElement>(sel);
       if (!el) return;
-      const on = (e: PointerEvent) => { e.preventDefault(); this.touch[key] = true; el.classList.add('on'); el.setPointerCapture(e.pointerId); };
+      const on = (e: PointerEvent) => { e.preventDefault(); this.touch[key] = true; el.classList.add('on'); el.setPointerCapture(e.pointerId); navigator.vibrate?.(8); };
       const off = () => { this.touch[key] = false; el.classList.remove('on'); };
       el.addEventListener('pointerdown', on);
       el.addEventListener('pointerup', off);
@@ -55,12 +63,28 @@ export class InputManager {
     bind('[data-t=brake]', 'brake');
   }
 
-  read(): CarInput & { auto: boolean } {
+  read(src: InputSource): CarInput {
+    return src.type === 'pad' ? this.readPad(src.id) : this.readLocal();
+  }
+
+  private readPad(id: number): CarInput {
+    const i = emptyInput();
+    const p = this.pads.get(id);
+    if (!p || performance.now() - p.at > 1500) return i; // controller went quiet: coast
+    const r = p.inp;
+    i.steer = Math.max(-1, Math.min(1, r.s || 0));
+    i.brake = r.b ? 1 : 0;
+    i.drift = !!r.d;
+    i.boost = !!r.x;
+    const auto = r.a === undefined ? true : !!r.a;
+    i.throttle = i.brake ? 0 : auto ? 1 : (r.g ?? 0);
+    return i;
+  }
+
+  private readLocal(): CarInput {
     const k = this.keys;
-    const i = emptyInput() as CarInput & { auto: boolean };
-    i.auto = false;
-    const kbSteer = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
-    i.steer = kbSteer;
+    const i = emptyInput();
+    i.steer = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
     i.throttle = k.has('KeyW') || k.has('ArrowUp') ? 1 : 0;
     i.brake = k.has('KeyS') || k.has('ArrowDown') ? 1 : 0;
     i.drift = k.has('Space');
@@ -84,26 +108,21 @@ export class InputManager {
       break;
     }
 
-    // On-screen touch
+    // On-screen touch (+ tilt) when playing on a phone: auto-accelerate
     const t = this.touch;
-    if (t.left || t.right || t.drift || t.boost || t.brake) {
-      i.steer = (t.right ? 1 : 0) - (t.left ? 1 : 0);
+    const touching = t.left || t.right || t.drift || t.boost || t.brake;
+    if (this.useTilt && this.tilt.active) {
+      i.steer = this.tilt.steer;
+      i.throttle = 1;
+    }
+    if (touching) {
+      if (t.left || t.right) i.steer = (t.right ? 1 : 0) - (t.left ? 1 : 0);
       i.drift ||= t.drift;
       i.boost ||= t.boost;
-      if (t.brake) i.brake = 1;
-      i.auto = true;
+      i.throttle = 1;
     }
-
-    // Phone controller
-    if (this.remoteActive && this.remote) {
-      const r = this.remote;
-      i.steer = Math.max(-1, Math.min(1, r.s));
-      i.brake = Math.max(i.brake, r.b);
-      i.drift ||= !!r.d;
-      i.boost ||= !!r.x;
-      i.auto = true;
-    }
-    if (i.auto && i.brake === 0) i.throttle = 1;
+    if (this.autoGas) i.throttle = 1;
+    if (t.brake) { i.brake = 1; i.throttle = 0; }
     return i;
   }
 }

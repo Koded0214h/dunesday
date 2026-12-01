@@ -42,6 +42,8 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #1a120c; c
 .meter > div { flex: 1; height: 12px; border-radius: 8px; background: rgba(30,15,5,.45); overflow: hidden; outline: 1px solid rgba(255,235,210,.3); }
 .meter i { display: block; height: 100%; transform-origin: left; transition: transform .1s; }
 .water i { background: linear-gradient(90deg, #1d7fc4, var(--water)); }
+.armor i { background: linear-gradient(90deg, #8b8f99, #e8ecf2); }
+.meter.armor.low span { color: #ff7a59; animation: blink .4s infinite alternate; }
 .spice i { background: linear-gradient(90deg, #d5581a, var(--spice)); box-shadow: 0 0 12px var(--spice); }
 .meter.low span { color: #8fd3ff; animation: blink .4s infinite alternate; }
 .speed { margin-top: 10px; font-size: 16px; opacity: .9; }
@@ -71,6 +73,17 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #1a120c; c
 .tright [data-t=drift] { right: 104px; bottom: 0; }
 .tright [data-t=brake] { right: 20px; bottom: 112px; width: 64px; height: 64px; font-size: 11px; }
 @media (pointer: coarse) { .bl { bottom: calc(130px + var(--safe-b)); } }
+/* phone in landscape: the left column is taken by the steering buttons, so meters + speed sit bottom-centre */
+@media (pointer: coarse) and (max-height: 500px) {
+  .bl { left: 50%; bottom: calc(10px + var(--safe-b)); transform: translateX(-50%); width: min(280px, 34vw);
+    display: flex; flex-direction: column; }
+  .bl .speed { order: -1; margin: 0 0 2px; text-align: center; font-size: 12px; }
+  .bl .speed b { font-size: 26px; }
+  .meter { margin-top: 4px; font-size: 10px; letter-spacing: .14em; gap: 6px; }
+  .meter span { width: 44px; }
+  .meter > div { height: 7px; }
+  .mute { top: calc(12px + var(--safe-t, 0px)); bottom: auto; right: calc(132px + var(--safe-r)); }
+}
 
 /* menu */
 .menu, .results { position: absolute; inset: 0; pointer-events: auto; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -111,3 +124,47 @@ button:active { transform: translateY(2px); }
   .menu { gap: 12px; } .qr img { width: 110px; height: 110px; } .code { font-size: 32px; }
 }
 @media (max-width: 700px) and (orientation: portrait) { .pair { flex-direction: column; } }
+
+/* ---- session lobby ---- */
+.lobby { display: flex; gap: 18px; align-items: stretch; flex-wrap: wrap; justify-content: center; }
+.ipnext { margin-top: 6px; padding: 4px 10px; font-size: 10px; background: transparent; color: var(--sand); box-shadow: none; opacity: .6; text-decoration: underline; }
+.players { min-width: 240px; max-width: 320px; background: rgba(25,12,5,.55); padding: 14px 16px; border-radius: 18px; border: 1px solid rgba(255,220,180,.2); display: flex; flex-direction: column; }
+.ph { font-size: 13px; letter-spacing: .3em; opacity: .75; margin-bottom: 8px; }
+.plist { list-style: none; display: grid; gap: 6px; flex: 1; max-height: 180px; overflow: auto; }
+.plist li { display: grid; grid-template-columns: 12px 1fr auto; gap: 10px; align-items: center; font-size: 17px; }
+.plist li.mine .nm { color: #fff; font-weight: 700; }
+.plist li.empty { display: block; opacity: .6; }
+.plist .dv { font-size: 12px; opacity: .55; }
+.join { display: flex; gap: 6px; margin-top: 10px; }
+.joincode { width: 90px; font-family: 'Michroma', sans-serif; font-size: 15px; letter-spacing: .25em; text-align: center; padding: 6px; border-radius: 10px;
+  border: 1px solid rgba(255,138,30,.6); background: rgba(0,0,0,.3); color: #ffb45c; text-transform: uppercase; pointer-events: auto; }
+.joinbtn { padding: 8px 12px; font-size: 10px; }
+.waithost, .waithost2 { font-size: 17px; letter-spacing: .14em; opacity: .8; }
+.results .again.disabled { opacity: .35; pointer-events: none; }
+.results .tm em { opacity: .6; font-style: normal; font-size: 15px; }
+.soundhint { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 8px 16px; border-radius: 999px;
+  background: rgba(25,12,5,.7); font-size: 15px; letter-spacing: .05em; animation: blink .8s infinite alternate; }
+
+/* ---- split-screen panels ---- */
+.panels { position: absolute; inset: 0; pointer-events: none; }
+.vp { position: absolute; border: 1px solid rgba(20,10,5,.6); }
+.vp-top { position: absolute; top: 8px; left: 10px; display: flex; gap: 10px; align-items: baseline; font-weight: 700; text-shadow: 0 2px 6px rgba(40,20,5,.7); }
+.vp-name { font-size: 15px; letter-spacing: .08em; }
+.vp-pos { font-family: 'Michroma', sans-serif; font-size: 22px; }
+.vp-lap { font-size: 14px; opacity: .85; letter-spacing: .1em; }
+.vp-bars { position: absolute; left: 10px; bottom: 10px; width: min(180px, 40%); display: grid; gap: 4px; }
+.vp-bars i { display: block; height: 6px; border-radius: 3px; transform-origin: left; }
+.vp-bars .w { background: var(--water); } .vp-bars .s { background: var(--spice); } .vp-bars .a { background: #e8ecf2; } .vp-bars .h { background: linear-gradient(90deg, #f6c27a, var(--danger)); }
+.vp-warn { position: absolute; top: 40px; left: 0; right: 0; text-align: center; font-family: 'Michroma', sans-serif; color: var(--danger); opacity: 0; letter-spacing: .2em; font-size: 15px; }
+.vp.danger .vp-warn { opacity: 1; animation: blink .5s infinite alternate; }
+.vp.danger { box-shadow: inset 0 0 60px rgba(255,40,20,.45); }
+.vp-toast { position: absolute; top: 35%; left: 0; right: 0; text-align: center; font-family: 'Michroma', sans-serif; font-size: 18px; opacity: 0; transition: opacity .2s; }
+.vp-toast.show { opacity: 1; } .vp-toast.good { color: #ffd08a; } .vp-toast.bad { color: #ff7a66; } .vp-toast.info { color: #bfe8ff; }
+.hud.split .tl .pos, .hud.split .tl .lap, .hud.split .tc, .hud.split .bl, .hud.split .toast { display: none; }
+.hud.split .tl { left: 50%; transform: translateX(-50%); top: 6px; }
+.hud.split .minimap { left: 50%; right: auto; top: 50%; transform: translate(-50%, -50%); width: 120px; height: 120px; }
+
+/* ---- phone-only touch: tilt toggle ---- */
+.tilt-toggle { width: 58px; height: 58px; font-size: 10px; left: calc(20px + var(--safe-l)); bottom: calc(124px + var(--safe-b)); }
+.tilt-toggle.on { background: rgba(255,138,30,.55); }
+.touch.tilting .steer { display: none; }

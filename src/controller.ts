@@ -1,219 +1,357 @@
 /**
- * Phone controller. Tilt the phone like a steering wheel; the car auto-accelerates.
- * Sends {t:'in', s, b, d, x} ~30x/s over the relay; receives state + haptics back.
+ * Phone controller: a cockpit with a steering wheel, pedals, NOS button and handbrake,
+ * plus a dashboard (speedo, position, gauges, minimap) streamed from the game screen.
+ *
+ * Steering modes: tilt the phone · ◀ ▶ buttons · drag the wheel with your thumb.
  */
+import { Session } from './net';
+import { TiltSteer } from './tilt';
+
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const params = new URLSearchParams(location.search);
-const codeInput = $<HTMLInputElement>('code');
-codeInput.value = (params.get('room') || localStorage.getItem('dunesday-code') || '').toUpperCase();
 
-const state = { steer: 0, brake: 0, drift: 0, boost: 0, left: 0, right: 0 };
-let ws: WebSocket | null = null;
 type Mode = 'tilt' | 'buttons' | 'stick';
 const MODES: Mode[] = ['tilt', 'buttons', 'stick'];
-const savedMode = localStorage.getItem('dunesday-mode') as Mode;
-let mode: Mode = MODES.includes(savedMode) ? savedMode : 'tilt';
-let stickSteer = 0;
-let invert = localStorage.getItem('dunesday-invert') === '1';
-let zero: number | null = null;
-let tiltAngle = 0;
-let lastMotion = 0;
+const saved = localStorage.getItem('dunesday-mode') as Mode;
+let mode: Mode = MODES.includes(saved) ? saved : 'tilt';
+let autoGas = localStorage.getItem('dunesday-autogas') !== '0';
+
+const codeInput = $<HTMLInputElement>('code');
+const nameInput = $<HTMLInputElement>('name');
+codeInput.value = (params.get('room') || localStorage.getItem('dunesday-code') || '').toUpperCase();
+nameInput.value = localStorage.getItem('dunesday-name') || '';
+const displayId = Number(params.get('d') || 0) || undefined;
+
+// Fullscreen helpers first, so CONNECT can always use them
+const standalone = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || (navigator as any).standalone === true;
+const canFullscreen = !!document.documentElement.requestFullscreen;
+const isIOS = /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if (isIOS && !standalone) $('iosTip').classList.remove('hidden');
+
+async function goFullscreen() {
+  if (standalone) return;
+  try { if (canFullscreen && !document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' }); } catch { /* refused */ }
+  try { await (screen.orientation as any).lock('landscape'); } catch { /* unsupported */ }
+}
+
+const tilt = new TiltSteer();
+const held = { left: 0, right: 0, brake: 0, drift: 0, boost: 0, gas: 0 };
+let dragSteer = 0;
+let session: Session | null = null;
 let sendTimer = 0;
-let retries = 0;
-let motionOn = false;
-const playing = () => !$('pad').classList.contains('hidden');
+let wheelAngle = 0; // degrees, for display
 let wakeLock: { release: () => Promise<void> } | null = null;
+let spice = 100;
 
 // ---------------------------------------------------------------------------
-// Connect
+// Join
 // ---------------------------------------------------------------------------
 
 $('connect').addEventListener('click', async () => {
   const code = codeInput.value.trim().toUpperCase();
-  if (code.length !== 4) { $('err').textContent = 'Enter the 4-letter code shown on the game screen'; return; }
+  if (!/^[A-Z]{4}$/.test(code)) { $('err').textContent = 'Enter the 4-letter code shown on the game screen'; return; }
+  const name = nameInput.value.trim().slice(0, 16) || 'Racer';
   localStorage.setItem('dunesday-code', code);
-  if (mode === 'tilt') await enableMotion();
+  localStorage.setItem('dunesday-name', name);
+  if (mode === 'tilt' && !(await tilt.enable())) {
+    setMode('buttons');
+    flash('No motion sensor — switched to buttons');
+  }
   await goFullscreen();
-  try { wakeLock = await (navigator as unknown as { wakeLock: { request: (t: string) => Promise<typeof wakeLock> } }).wakeLock.request('screen'); } catch { /* optional */ }
-  connect(code);
+  try { wakeLock = await (navigator as any).wakeLock.request('screen'); } catch { /* optional */ }
+  connect(code, name);
 });
 
-function connect(code: string) {
+function connect(code: string, name: string) {
   $('err').textContent = '';
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/relay?role=ctrl&code=${code}`);
-  ws.onmessage = (ev) => {
-    const m = JSON.parse(ev.data);
-    if (m.t === 'joined') { retries = 0; flash('Connected'); showPad(); }
-    else if (m.t === 'error') {
-      // While playing, keep retrying quietly — the game screen is probably just reloading.
-      if (playing() && retries < 40) return;
-      $('err').textContent = m.msg;
-      showJoin();
-    }
-    else if (m.t === 'host-left') flash('Game screen reloading…');
-    else if (m.t === 'hap') navigator.vibrate?.(m.ms);
-    else if (m.t === 'st') renderState(m);
-    else if (m.t === 'phase') onPhase(m.phase);
-  };
-  ws.onclose = () => {
-    if (playing()) {
-      retries++;
-      $('banner').textContent = 'Reconnecting…';
-      setTimeout(() => connect(code), 1500);
-    }
-  };
+  session?.switchRoom(code);
+  if (session) return;
+  session = new Session('pad', { room: code, display: displayId, name, storageKey: 'dunesday-pad' });
+  session
+    .on('welcome', () => { showPad(); session!.send({ t: 'hello' }); })
+    .on('status', (s, detail) => {
+      if (s === 'error') { $('err').textContent = detail ?? 'Could not join'; if (!playing()) return; flash(detail ?? 'Reconnecting…'); }
+      if (s === 'closed' && playing()) flash('Reconnecting…');
+    })
+    .on('members', () => {
+      const me = session!.members.find((m) => m.id === session!.id);
+      const host = session!.members.find((m) => m.id === me?.parent);
+      if (me && host && !host.online) flash('Game screen reloading…');
+    })
+    .on('msg', (_from, m) => onMessage(m));
+  session.connect();
 }
+
+const playing = () => !$('pad').classList.contains('hidden');
 
 function showPad() {
   $('join').classList.add('hidden');
   $('pad').classList.remove('hidden');
   document.body.classList.add('playing');
-  zero = null; // re-center on the next reading
+  tilt.center();
   applyMode();
   clearInterval(sendTimer);
   sendTimer = window.setInterval(send, 33);
+  flash('Connected');
 }
-function showJoin() {
-  $('pad').classList.add('hidden');
-  $('join').classList.remove('hidden');
-  document.body.classList.remove('playing');
-  clearInterval(sendTimer);
+
+function steerValue() {
+  if (mode === 'tilt') return tilt.steer;
+  if (mode === 'stick') return dragSteer;
+  return held.right - held.left;
 }
 
 function send() {
-  if (ws?.readyState !== WebSocket.OPEN) return;
-  const s = mode === 'tilt' ? state.steer : mode === 'stick' ? stickSteer : state.right - state.left;
-  ws.send(JSON.stringify({ t: 'in', s: +s.toFixed(3), b: state.brake, d: state.drift, x: state.boost }));
+  if (!session?.open) return;
+  session.send({ t: 'in', s: +steerValue().toFixed(3), g: held.gas, b: held.brake, d: held.drift, x: held.boost, a: autoGas ? 1 : 0 });
 }
+
 function act(a: 'start' | 'reset' | 'pause') {
-  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: 'act', a }));
+  session?.send({ t: 'act', a });
   navigator.vibrate?.(15);
 }
 
 // ---------------------------------------------------------------------------
-// Tilt steering: angle of gravity in the screen plane, relative to a calibrated centre
+// Controls
 // ---------------------------------------------------------------------------
 
-async function enableMotion() {
-  const DME = DeviceMotionEvent as unknown as { requestPermission?: () => Promise<string> };
-  if (typeof DME.requestPermission === 'function') {
-    try {
-      const r = await DME.requestPermission();
-      if (r !== 'granted') { setMode('buttons'); flash('Motion access denied — using buttons'); }
-    } catch { setMode('buttons'); }
-  }
-  if (!motionOn) addEventListener('devicemotion', onMotion);
-  motionOn = true;
-  lastMotion = performance.now() - 1000;
-  setTimeout(() => {
-    if (performance.now() - lastMotion > 1500 && mode === 'tilt') {
-      setMode('buttons');
-      flash('No gyro found — switched to buttons');
-    }
-  }, 2000);
-}
-
-function onMotion(e: DeviceMotionEvent) {
-  const g = e.accelerationIncludingGravity;
-  if (!g || g.x === null || g.y === null) return;
-  lastMotion = performance.now();
-  const ang = Math.atan2(g.x, g.y!);
-  // smooth a little to kill jitter
-  tiltAngle = zero === null ? ang : tiltAngle + wrap(ang - tiltAngle) * 0.5;
-  if (zero === null) zero = tiltAngle;
-  const MAX = (32 * Math.PI) / 180;
-  let s = -wrap(tiltAngle - zero) / MAX; // rotating the phone clockwise steers right
-  if (invert) s = -s;
-  if (Math.abs(s) < 0.04) s = 0;
-  state.steer = Math.max(-1, Math.min(1, s));
-  if (mode === 'tilt') $('wheel').style.transform = `rotate(${state.steer * 32}deg)`;
-}
-const wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
-
-// ---------------------------------------------------------------------------
-// Buttons
-// ---------------------------------------------------------------------------
-
-function hold(el: HTMLElement, key: keyof typeof state) {
+function hold(el: HTMLElement, key: keyof typeof held) {
   const on = (e: PointerEvent) => {
     e.preventDefault();
     el.setPointerCapture(e.pointerId);
-    state[key] = 1;
+    held[key] = 1;
     el.classList.add('on');
-    navigator.vibrate?.(8);
+    navigator.vibrate?.(key === 'boost' ? 25 : 8);
     send();
   };
-  const off = () => { state[key] = 0; el.classList.remove('on'); send(); };
+  const off = () => { held[key] = 0; el.classList.remove('on'); send(); };
   el.addEventListener('pointerdown', on);
   el.addEventListener('pointerup', off);
   el.addEventListener('pointercancel', off);
   el.addEventListener('lostpointercapture', off);
 }
-document.querySelectorAll<HTMLElement>('[data-k]').forEach((el) => hold(el, el.dataset.k as keyof typeof state));
+document.querySelectorAll<HTMLElement>('[data-k]').forEach((el) => hold(el, el.dataset.k as keyof typeof held));
+
 $('start').addEventListener('click', () => act('start'));
 $('reset').addEventListener('click', () => act('reset'));
-$('cal').addEventListener('click', () => { zero = tiltAngle; flash('Centered'); });
-$('inv').addEventListener('click', () => {
-  invert = !invert;
-  localStorage.setItem('dunesday-invert', invert ? '1' : '0');
-  $('inv').classList.toggle('on', invert);
+$('cal').addEventListener('click', () => { tilt.center(); flash('Centered'); });
+$('inv').addEventListener('click', () => { tilt.setInvert(!tilt.invert); $('inv').classList.toggle('on', tilt.invert); });
+$('inv').classList.toggle('on', tilt.invert);
+$('auto').addEventListener('click', () => {
+  autoGas = !autoGas;
+  localStorage.setItem('dunesday-autogas', autoGas ? '1' : '0');
+  applyMode();
+  flash(autoGas ? 'Auto gas ON' : 'Hold GAS to drive');
 });
-// mode cycles from the pad header; picked up-front on the join screen
 $('mode').addEventListener('click', async () => {
   const next = MODES[(MODES.indexOf(mode) + 1) % MODES.length];
+  if (next === 'tilt' && !tilt.active && !(await tilt.enable())) { setMode('stick'); flash('No motion sensor'); return; }
   setMode(next);
-  if (next === 'tilt' && !motionOn) await enableMotion();
-  flash(next.toUpperCase());
+  if (next === 'tilt') tilt.center();
+  flash(next === 'stick' ? 'DRAG THE WHEEL' : next.toUpperCase());
 });
-document.querySelectorAll<HTMLElement>('#modes .opt').forEach((b) =>
-  b.addEventListener('click', () => setMode(b.dataset.mode as Mode)));
+document.querySelectorAll<HTMLElement>('#modes .opt').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode as Mode)));
 
 function setMode(m: Mode) {
   mode = m;
   localStorage.setItem('dunesday-mode', m);
   applyMode();
 }
-
-// Joystick: steer by how far the thumb is dragged from where it landed
-const stick = $('stick'), knob = $('knob');
-let stickOrigin: number | null = null;
-stick.addEventListener('pointerdown', (e) => {
-  e.preventDefault();
-  stick.setPointerCapture(e.pointerId);
-  stickOrigin = e.clientX;
-  moveKnob(e.clientX, e.clientY, 0);
-});
-stick.addEventListener('pointermove', (e) => {
-  if (stickOrigin === null) return;
-  const range = Math.max(60, stick.clientWidth * 0.22);
-  stickSteer = Math.max(-1, Math.min(1, (e.clientX - stickOrigin) / range));
-  if (Math.abs(stickSteer) < 0.05) stickSteer = 0;
-  moveKnob(stickOrigin + stickSteer * range, e.clientY, stickSteer);
-});
-const stickUp = () => {
-  stickOrigin = null;
-  stickSteer = 0;
-  knob.style.left = '50%';
-  knob.style.top = '50%';
-  send();
-};
-stick.addEventListener('pointerup', stickUp);
-stick.addEventListener('pointercancel', stickUp);
-function moveKnob(x: number, y: number, _s: number) {
-  const r = stick.getBoundingClientRect();
-  knob.style.left = `${x - r.left}px`;
-  knob.style.top = `${y - r.top}px`;
-}
-$('inv').classList.toggle('on', invert);
-
 function applyMode() {
-  $('mode').textContent = mode === 'tilt' ? 'TILT' : mode === 'buttons' ? 'BUTTONS' : 'STICK';
-  const left = document.querySelector('.left')!;
-  left.classList.toggle('buttons', mode === 'buttons');
-  left.classList.toggle('stick-mode', mode === 'stick');
+  $('mode').textContent = mode === 'tilt' ? 'TILT' : mode === 'buttons' ? 'BUTTONS' : 'DRAG';
+  $('left').classList.toggle('buttons', mode === 'buttons');
+  $('cal').classList.toggle('hidden', mode !== 'tilt');
+  $('inv').classList.toggle('hidden', mode !== 'tilt');
+  $('auto').classList.toggle('on', autoGas);
+  document.querySelector('.right')!.classList.toggle('auto', autoGas);
   document.querySelectorAll<HTMLElement>('#modes .opt').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
 }
+
+// Drag-the-wheel: rotate it around its centre with your thumb (springs back when released)
+const wheel = $('wheel') as unknown as SVGElement & HTMLElement;
+let grab: { a0: number; base: number } | null = null;
+const angleAt = (e: PointerEvent) => {
+  const r = wheel.getBoundingClientRect();
+  return Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180 / Math.PI;
+};
+$('left').addEventListener('pointerdown', (e) => {
+  if (mode !== 'stick') return;
+  e.preventDefault();
+  $('left').setPointerCapture(e.pointerId);
+  grab = { a0: angleAt(e), base: dragSteer * 90 };
+});
+$('left').addEventListener('pointermove', (e) => {
+  if (!grab) return;
+  let d = angleAt(e) - grab.a0;
+  d = ((d + 540) % 360) - 180;
+  dragSteer = Math.max(-1, Math.min(1, (grab.base + d) / 90));
+});
+const release = () => { grab = null; };
+$('left').addEventListener('pointerup', release);
+$('left').addEventListener('pointercancel', release);
+
+// Animate the wheel + spring back
+function animate() {
+  if (mode === 'stick' && !grab) dragSteer *= 0.8;
+  const target = steerValue() * (mode === 'stick' ? 90 : 120);
+  wheelAngle += (target - wheelAngle) * 0.35;
+  wheel.style.transform = `rotate(${wheelAngle.toFixed(1)}deg)`;
+  requestAnimationFrame(animate);
+}
+requestAnimationFrame(animate);
+
+// ---------------------------------------------------------------------------
+// Dashboard
+// ---------------------------------------------------------------------------
+
+let track: { pts: number[][]; rocks: number[][] } | null = null;
+let bounds = { minX: 0, minZ: 0, s: 1 };
+let mapBg: HTMLCanvasElement | null = null;
+
+function onMessage(m: any) {
+  switch (m.t) {
+    case 'track': setTrack(m); break;
+    case 'st': renderState(m); break;
+    case 'hap': navigator.vibrate?.(m.ms); break;
+    case 'wait': flash('Race in progress — you\'ll join the next one'); break;
+    case 'phase':
+      if (m.phase === 'countdown') { tilt.center(); flash('Get ready…'); }
+      if (m.phase === 'race') flash('GO!');
+      if (m.phase === 'results') flash('Finished!');
+      break;
+  }
+}
+
+function setTrack(t: { pts: number[][]; rocks: number[][] }) {
+  track = t;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const [x, z] of t.pts) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z); }
+  const S = 220, pad = 30;
+  const s = (S - 30) / Math.max(maxX - minX + pad * 2, maxZ - minZ + pad * 2);
+  bounds = { minX: minX - pad, minZ: minZ - pad, s };
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = S;
+  const g = cv.getContext('2d')!;
+  g.fillStyle = '#1a110b';
+  g.beginPath(); g.arc(S / 2, S / 2, S / 2 - 2, 0, Math.PI * 2); g.fill();
+  for (const [x, z, r] of t.rocks) {
+    const [px, py] = toMap(x, z);
+    g.fillStyle = 'rgba(140,95,65,.55)';
+    g.beginPath(); g.arc(px, py, r * s, 0, Math.PI * 2); g.fill();
+  }
+  g.strokeStyle = 'rgba(255,236,210,.85)';
+  g.lineWidth = 5;
+  g.lineJoin = 'round';
+  g.beginPath();
+  t.pts.forEach(([x, z], i) => { const [px, py] = toMap(x, z); i ? g.lineTo(px, py) : g.moveTo(px, py); });
+  g.closePath();
+  g.stroke();
+  const [sx, sy] = toMap(t.pts[0][0], t.pts[0][1]);
+  g.fillStyle = '#fff';
+  g.fillRect(sx - 4, sy - 4, 8, 8);
+  mapBg = cv;
+}
+const toMap = (x: number, z: number): [number, number] => [15 + (x - bounds.minX) * bounds.s, 15 + (z - bounds.minZ) * bounds.s];
+
+const speedo = ($('speedo') as HTMLCanvasElement).getContext('2d')!;
+const map = ($('map') as HTMLCanvasElement).getContext('2d')!;
+
+function drawSpeedo(kmh: number, boosting: boolean) {
+  const g = speedo, S = 220, c = S / 2, R = 96;
+  g.clearRect(0, 0, S, S);
+  g.fillStyle = '#1a110b';
+  g.beginPath(); g.arc(c, c, R + 8, 0, Math.PI * 2); g.fill();
+  const a0 = Math.PI * 0.75, a1 = Math.PI * 2.25, max = 220;
+  // ticks
+  for (let v = 0; v <= max; v += 10) {
+    const a = a0 + (a1 - a0) * (v / max);
+    const major = v % 40 === 0;
+    g.strokeStyle = v >= 160 ? '#ff5a40' : 'rgba(255,235,210,.7)';
+    g.lineWidth = major ? 3 : 1.5;
+    g.beginPath();
+    g.moveTo(c + Math.cos(a) * (R - (major ? 14 : 8)), c + Math.sin(a) * (R - (major ? 14 : 8)));
+    g.lineTo(c + Math.cos(a) * R, c + Math.sin(a) * R);
+    g.stroke();
+    if (major) {
+      g.fillStyle = 'rgba(255,235,210,.75)';
+      g.font = '600 13px Rajdhani';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(String(v), c + Math.cos(a) * (R - 26), c + Math.sin(a) * (R - 26));
+    }
+  }
+  // value arc
+  const av = a0 + (a1 - a0) * Math.min(1, kmh / max);
+  g.strokeStyle = boosting ? '#ff8a1e' : 'rgba(255,170,90,.5)';
+  g.lineWidth = 5;
+  g.beginPath(); g.arc(c, c, R + 3, a0, av); g.stroke();
+  // needle
+  g.strokeStyle = '#ff5a2a';
+  g.lineWidth = 4;
+  g.lineCap = 'round';
+  g.beginPath(); g.moveTo(c, c); g.lineTo(c + Math.cos(av) * (R - 16), c + Math.sin(av) * (R - 16)); g.stroke();
+  g.fillStyle = '#2a1d14';
+  g.beginPath(); g.arc(c, c, 12, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fff3dc';
+  g.font = '700 30px Michroma';
+  g.textAlign = 'center';
+  g.fillText(String(kmh), c, c + 46);
+  g.font = '600 12px Rajdhani';
+  g.fillStyle = 'rgba(255,235,210,.6)';
+  g.fillText('KM/H', c, c + 68);
+}
+
+function drawMap(cars: [number, number, string, number][], worm: [number, number] | 0) {
+  const g = map, S = 220;
+  g.clearRect(0, 0, S, S);
+  if (mapBg) g.drawImage(mapBg, 0, 0);
+  if (!track) return;
+  if (worm) {
+    const [x, y] = toMap(worm[0], worm[1]);
+    const t = performance.now() / 200;
+    g.strokeStyle = `rgba(255,60,40,${0.5 + 0.5 * Math.sin(t)})`;
+    g.lineWidth = 2;
+    g.beginPath(); g.arc(x, y, 8 + 4 * Math.sin(t), 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#ff3b28';
+    g.beginPath(); g.arc(x, y, 4, 0, Math.PI * 2); g.fill();
+  }
+  // others first, me on top
+  for (const pass of [0, 1]) {
+    for (const [x, z, color, me] of cars) {
+      if (me !== pass) continue;
+      const [px, py] = toMap(x, z);
+      g.fillStyle = color;
+      g.strokeStyle = me ? '#fff' : 'rgba(0,0,0,.6)';
+      g.lineWidth = me ? 3 : 1;
+      g.beginPath(); g.arc(px, py, me ? 7 : 5, 0, Math.PI * 2); g.fill(); g.stroke();
+    }
+  }
+}
+
+function renderState(m: any) {
+  $('pos').textContent = m.phase === 'lobby' ? '–' : String(m.pos);
+  $('posT').textContent = `/${m.tot}`;
+  $('lap').textContent = String(m.lap);
+  $('laps').textContent = String(m.laps);
+  $('spice').style.transform = `scaleX(${m.sp / 100})`;
+  $('water').style.transform = `scaleX(${m.wa / 100})`;
+  $('heat').style.transform = `scaleX(${m.he / 100})`;
+  const lamp = $('lamp');
+  lamp.classList.toggle('hot', m.dg > 0.05 || m.he >= 95);
+  lamp.classList.toggle('warm', m.he > 65 && !(m.dg > 0.05 || m.he >= 95));
+  $('danger').style.opacity = String(Math.min(1, m.dg * 1.2));
+  $('start').classList.toggle('hidden', m.phase === 'race' || m.phase === 'countdown');
+  $('who').textContent = m.name ?? '';
+  $('who').style.color = m.color ?? '';
+  spice = m.sp;
+  document.querySelector('.nos')!.classList.toggle('empty', spice <= 0);
+  drawSpeedo(m.kmh ?? 0, !!m.bo);
+  drawMap(m.cars ?? [], m.w ?? 0);
+}
+
+// ---------------------------------------------------------------------------
+// Banner, fullscreen, iOS tip
+// ---------------------------------------------------------------------------
 
 let flashT = 0;
 function flash(text: string) {
@@ -222,53 +360,28 @@ function flash(text: string) {
   flashT = window.setTimeout(() => { $('banner').textContent = ''; }, 1500);
 }
 
-// ---------------------------------------------------------------------------
-// State from the game screen
-// ---------------------------------------------------------------------------
-
-function renderState(m: { phase: string; pos: number; tot: number; lap: number; laps: number; sp: number; wa: number; he: number; dg: number }) {
-  $('pos').textContent = m.phase === 'menu' ? '–' : String(m.pos);
-  $('posT').textContent = `/${m.tot}`;
-  $('lap').textContent = String(m.lap);
-  $('laps').textContent = String(m.laps);
-  $('spice').style.transform = `scaleX(${m.sp / 100})`;
-  $('water').style.transform = `scaleX(${m.wa / 100})`;
-  $('heat').style.transform = `scaleX(${m.he / 100})`;
-  $('danger').style.opacity = String(Math.min(1, m.dg * 1.2));
-  $('start').classList.toggle('hidden', m.phase === 'race' || m.phase === 'countdown');
-}
-
-function onPhase(phase: string) {
-  if (phase === 'countdown') { zero = tiltAngle; flash('Hold steady…'); }
-  if (phase === 'race') flash('GO!');
-  if (phase === 'results') flash('Finished! Press START to race again');
-}
-
+addEventListener('pointerup', () => { if (playing() && canFullscreen && !document.fullscreenElement) void goFullscreen(); });
 document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState === 'visible' && wakeLock) {
-    try { wakeLock = await (navigator as unknown as { wakeLock: { request: (t: string) => Promise<typeof wakeLock> } }).wakeLock.request('screen'); } catch { /* ignore */ }
+    try { wakeLock = await (navigator as any).wakeLock.request('screen'); } catch { /* ignore */ }
   }
 });
 
 applyMode();
+drawSpeedo(0, false);
+// Opened from a QR code with a remembered name: skip straight to connecting is tempting, but
+// iOS needs a tap for motion permission — so we wait for CONNECT.
 
-// ---------------------------------------------------------------------------
-// Fullscreen. Browsers only allow it from a tap: we ask on Connect, and again on any
-// tap if the player has left fullscreen. iPhone Safari has no fullscreen API for pages,
-// so there we suggest Add to Home Screen (the manifest launches it fullscreen).
-// ---------------------------------------------------------------------------
-
-const standalone = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches
-  || (navigator as unknown as { standalone?: boolean }).standalone === true;
-const canFullscreen = !!document.documentElement.requestFullscreen;
-const isIOS = /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-if (isIOS && !standalone) $('iosTip').classList.remove('hidden');
-
-async function goFullscreen() {
-  if (standalone) return;
-  try {
-    if (canFullscreen && !document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
-  } catch { /* user/browser refused */ }
-  try { await (screen.orientation as unknown as { lock: (o: string) => Promise<void> }).lock('landscape'); } catch { /* not supported */ }
+// ?preview — show the cockpit with sample data (no game needed), for layout checks
+if (params.has('preview')) {
+  showPad();
+  const pts: number[][] = [];
+  for (let i = 0; i < 60; i++) { const a = (i / 60) * Math.PI * 2; pts.push([Math.cos(a) * 220 + Math.sin(a * 3) * 40, Math.sin(a) * 180]); }
+  setTrack({ pts, rocks: [[200, 40, 35], [-150, -100, 35]] });
+  let k = 0;
+  setInterval(() => {
+    k += 0.1;
+    renderState({ phase: 'race', pos: 3, tot: 6, lap: 2, laps: 3, kmh: Math.round(110 + Math.sin(k) * 40), sp: 62, wa: 48, he: 72, dg: 0, bo: 1,
+      name: 'Ada', color: '#2f7fa8', cars: [[Math.cos(k / 4) * 220, Math.sin(k / 4) * 180, '#2f7fa8', 1], [150, 120, '#b33a2a', 0], [-200, 60, '#3f9b4f', 0]], w: [100, -150] });
+  }, 100);
 }
-addEventListener('pointerup', () => { if (playing() && canFullscreen && !document.fullscreenElement) void goFullscreen(); });
