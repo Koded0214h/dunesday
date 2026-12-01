@@ -156,7 +156,7 @@ A playable 3D desert kart racer runs in the browser. Your phone is the controlle
 ## 2c. Update (2026-12-01): phones as full screens, knockouts, hungry worm
 - **Phones join as their own full screen** (QR → `/?join=CODE`): own camera, HUD, minimap, all opponents. The lobby no longer offers "phone as controller" (pad code in `controller.ts` is still there, just not linked).
 - **Name tags** float over every car (hidden over your own).
-- **Knockouts**: cars have ARMOR. A hard ram (closing speed > 7 m/s) damages whoever got hit more; boosting hits harder. At 0 the car is knocked out (barrel-roll, 2.2 s), respawns with a 3 s blinking shield (no collisions). Each screen damages only its own cars and broadcasts `{t:'ko'}`; every screen plays `public/sfx/knockout.m4a` (cut from 4.05 s of the source clip — adjust the `-ss` if the cut is off).
+- **Knockouts**: cars have ARMOR. A hard ram (closing speed > 7 m/s) damages whoever got hit more; boosting hits harder. At 0 the car is knocked out (barrel-roll, 2.2 s), respawns with a 3 s blinking shield (no collisions). Each screen damages only its own cars and broadcasts `{t:'ko'}`; every screen plays `public/sfx/knockout.m4a` (real-knockout-sound.m4a, untrimmed, volume-normalised).
 - **Worm**: a worm hit is now a knockout. The worm also gets *hungry*: if it hasn't hunted for 25–40 s it picks a human (usually the leader) even without full tremor.
 - **AI jitter**: wandering steering error, reaction lag, and the odd mistake (run wide / lift / brake for nothing). Skill range 0.86–0.97.
 - **Fixes**: cars no longer reverse during the countdown/lobby (held with `hold` input); countdown runs on the real clock and followers jump to GO when the leader does; phone HUD rearranged for short landscape screens.
