@@ -10,8 +10,10 @@ const http = process.env.HTTP === '1';
 export default defineConfig(({ mode }) => ({
   // server-only settings (Bachs keys, DB path) come from .env — never exposed to the browser
   plugins: [...(http ? [] : [basicSsl()]), relayPlugin(), apiPlugin(loadEnv(mode, process.cwd(), ''))],
-  server: { host: true, port: 5173 },
-  preview: { host: true, port: 4173 },
+  // allowedHosts: Cloudflare quick tunnels (cloudflared tunnel --url …) give a trusted https://….trycloudflare.com address,
+  // which phones can install the app from and reach from any network.
+  server: { host: true, port: 5173, allowedHosts: ['.trycloudflare.com'] },
+  preview: { host: true, port: 4173, allowedHosts: ['.trycloudflare.com'] },
   build: {
     target: 'es2022',
     rollupOptions: {

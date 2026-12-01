@@ -404,3 +404,41 @@ button.small b { margin-left: 4px; color: var(--spice); }
   .qr img { width: 60px; height: 60px; }
   .stats .stat span { font-size: 9px; }
 }
+
+/* ================= race HUD on short phone screens (Samsung/iPhone landscape, with or without browser bars) ================= */
+@media (pointer: coarse) and (max-height: 520px) {
+  /* top-left: position, lap, time */
+  .tl { top: max(6px, var(--safe-t)); }
+  .pn { font-size: 40px; }
+  .lapbox { margin-top: 2px; padding: 2px 10px 2px 8px; }
+  .lapbox b { font-size: 18px; } .lapbox .lbl { font-size: 10px; } .lapbox .lt { font-size: 12px; }
+  .time { font-size: 13px; margin-top: 3px; }
+  /* top-centre: tremor, worm warning, section banner — narrow and short so the road stays visible */
+  .tc { top: max(6px, var(--safe-t)); width: min(260px, 34vw); }
+  .heat-label { font-size: 9px; letter-spacing: .3em; gap: 5px; }
+  .heat-bar { height: 8px; margin-top: 3px; }
+  .warn { font-size: 15px; margin-top: 4px; }
+  .banner { margin-top: 4px; }
+  .banner b { font-size: 15px; }
+  .banner span { font-size: 9px; padding: 2px 8px; letter-spacing: .12em; }
+  .toast { top: 40%; font-size: clamp(16px, 4.2vw, 24px); }
+  .count { font-size: clamp(44px, 16vh, 72px); }
+  /* top-right: minimap, sound */
+  .minimap { width: 96px; height: 96px; top: max(8px, var(--safe-t)); right: max(8px, var(--safe-r)); }
+  .mute { top: max(8px, var(--safe-t)); right: calc(112px + var(--safe-r)); }
+  /* speed: a plain readout above the meters instead of the big gauge the buttons would cover */
+  .br { top: auto; right: auto; left: 50%; bottom: calc(72px + var(--safe-b)); width: 130px; height: 34px; transform: translateX(-50%); }
+  .br .gauge, .br .boostflag { display: none; }
+  .spd { grid-auto-flow: column; align-items: baseline; justify-content: center; gap: 5px; }
+  .spd b { font-size: 26px; -webkit-text-stroke: 1.5px #1a0c04; }
+  .spd span { font-size: 9px; margin: 0; }
+  /* touch controls: smaller, tucked into the corners, clear of the minimap */
+  .steer { width: 74px; height: 74px; bottom: calc(14px + var(--safe-b)); font-size: 24px; }
+  .steer[data-t=left] { left: calc(14px + var(--safe-l)); }
+  .steer[data-t=right] { left: calc(98px + var(--safe-l)); }
+  .tilt-toggle { width: 48px; height: 48px; bottom: calc(100px + var(--safe-b)); left: calc(14px + var(--safe-l)); }
+  .tright { right: calc(14px + var(--safe-r)); bottom: calc(14px + var(--safe-b)); width: 168px; height: 150px; }
+  .tright .tbtn { width: 76px; height: 76px; font-size: 13px; }
+  .tright [data-t=drift] { right: 88px; }
+  .tright [data-t=brake] { right: 14px; bottom: 90px; width: 54px; height: 54px; font-size: 10px; }
+}
