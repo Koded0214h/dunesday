@@ -5,6 +5,7 @@
  * Steering modes: tilt the phone · ◀ ▶ buttons · drag the wheel with your thumb.
  */
 import { Session } from './net';
+import { buzz } from './haptics';
 import { TiltSteer } from './tilt';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -212,7 +213,7 @@ function onMessage(m: any) {
   switch (m.t) {
     case 'track': setTrack(m); break;
     case 'st': renderState(m); break;
-    case 'hap': navigator.vibrate?.(m.ms); break;
+    case 'hap': buzz(m.ms, 0.6); break;
     case 'wait': flash('Race in progress — you\'ll join the next one'); break;
     case 'phase':
       if (m.phase === 'countdown') { tilt.center(); flash('Get ready…'); }

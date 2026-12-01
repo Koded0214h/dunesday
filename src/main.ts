@@ -1,7 +1,9 @@
 import QRCode from 'qrcode';
+import { buzz } from './haptics';
 import * as THREE from 'three';
 import { Game, type LocalPlayer } from './game/game';
 import { Session, lanHosts } from './net';
+import { Account } from './account';
 
 // Collect runtime errors in the page (handy for headless debugging: ?debug)
 if (new URLSearchParams(location.search).has('debug')) {
@@ -42,6 +44,24 @@ const session = new Session('display', {
   name: game.localName(),
 });
 game.session = session;
+
+// ---- Installable app (PWA) + full screen on phones ---------------------------------
+// The service worker needs a trusted HTTPS address (not the dev server's self-signed one): it just fails quietly there.
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
+}
+// Every phone goes full screen on its first tap (joined phones never see START, so don't wait for it).
+if (game.isTouch) {
+  addEventListener('pointerup', (e) => {
+    if ((e.target as HTMLElement | null)?.closest('input, textarea, .modal')) return; // don't fight the keyboard
+    game.mobileFullscreen();
+  });
+}
+
+// ---- Account + power-up shop --------------------------------------------------
+const account = new Account(ui.querySelector('.menu') as HTMLElement);
+account.toast = (text, kind) => hud.toast(text, kind);
+account.onChange = (me) => { if (me.user) game.setName(me.user.username); };
 
 let hosts: string[] = [];
 let hostIdx = 0;
@@ -133,7 +153,7 @@ function sendTrack(padId: number) {
 
 game.onHaptic = (lp: LocalPlayer, ms, power) => {
   if (lp.source.type === 'pad') { session.send({ t: 'hap', ms }, lp.source.id); return; }
-  if (game.isTouch) navigator.vibrate?.(ms);
+  if (game.isTouch) buzz(ms, power); // this phone is the screen
   game.input.rumblePattern(ms, power); // a gamepad plugged into this screen
 };
 game.onPhase = (phase) => {

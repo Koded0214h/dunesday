@@ -7,7 +7,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #1a120c; c
 :root {
   --spice: #ff8a1e; --water: #3fb6ff; --sand: #f2d2a4; --ink: #140b05; --danger: #ff3b28; --safe: #7dffb0;
   --display: 'Bungee', 'Russo One', Impact, sans-serif; --hud: 'Russo One', 'Bungee', Impact, sans-serif;
-  --safe-l: env(safe-area-inset-left, 0px); --safe-r: env(safe-area-inset-right, 0px); --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px); --safe-r: env(safe-area-inset-right, 0px); --safe-b: env(safe-area-inset-bottom, 0px); --safe-t: env(safe-area-inset-top, 0px);
   --gold: linear-gradient(180deg, #fff3b0 0%, #ffd040 38%, #ff8a1e 70%, #e0401a 100%);
 }
 .hidden { display: none !important; }
@@ -290,3 +290,117 @@ button.ghost { background: rgba(20,10,4,.65); color: #ffd9a8; box-shadow: inset 
 .plist .nm em { font-style: normal; font-size: 12px; opacity: .6; margin-left: 6px; letter-spacing: .08em; }
 .gfx { padding: 6px 14px; font-size: 11px; letter-spacing: .14em; opacity: .8; }
 .gfx b { margin-left: 4px; color: var(--spice); }
+
+/* ---- account + power-up shop ---- */
+.acct { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; }
+.acct .who { font-family: var(--hud); letter-spacing: .12em; color: #ffd9a8; text-shadow: 0 2px 0 rgba(0,0,0,.6); margin-right: 4px; }
+button.small { padding: 7px 14px; font-size: 12px; letter-spacing: .12em; }
+button.small b { margin-left: 4px; color: var(--spice); }
+.modal { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px;
+  background: rgba(10,5,2,.62); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); user-select: text; -webkit-user-select: text; }
+.modal.hidden { display: none; }
+.sheet { position: relative; width: min(460px, 100%); max-height: calc(100dvh - 32px); overflow: auto; padding: 26px 24px 22px;
+  background: linear-gradient(180deg, rgba(48,26,12,.96), rgba(24,12,5,.97)); border: 1px solid rgba(255,200,140,.28);
+  border-radius: 14px; box-shadow: 0 24px 60px rgba(0,0,0,.55); color: var(--sand); font-family: var(--hud); }
+.sheet h3 { font-family: var(--display); font-size: 26px; letter-spacing: .06em; color: #fff; margin: 0 0 6px; }
+.sheet .note { font-size: 14px; opacity: .8; margin: 0 0 14px; line-height: 1.4; }
+.sheet .x { position: absolute; top: 12px; right: 12px; padding: 4px 10px; }
+.auth { display: grid; gap: 12px; }
+.auth label { display: grid; gap: 6px; font-size: 12px; letter-spacing: .16em; text-transform: uppercase; opacity: .9; }
+.auth input { font: 17px var(--hud); padding: 11px 12px; border-radius: 8px; border: 1px solid rgba(255,200,140,.35);
+  background: rgba(0,0,0,.35); color: #fff; outline: none; user-select: text; -webkit-user-select: text; }
+.auth input:focus { border-color: var(--spice); box-shadow: 0 0 0 3px rgba(255,138,30,.2); }
+.auth button { margin-top: 4px; }
+.sheet .err, .sheet .status.bad { color: #ff8a70; min-height: 1em; margin: 0; font-size: 14px; }
+.sheet .status { margin: 12px 0 0; font-size: 14px; min-height: 1.2em; }
+.swap { font-size: 14px; margin: 16px 0 0; opacity: .85; }
+.swap a { color: var(--spice); }
+.shop { list-style: none; display: grid; gap: 8px; margin: 0; padding: 0; }
+.shop li { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 10px 12px;
+  background: rgba(0,0,0,.25); border: 1px solid rgba(255,200,140,.14); border-radius: 10px; }
+.shop li b { display: block; color: #fff; font-size: 16px; letter-spacing: .04em; }
+.shop li span { display: block; font-size: 13px; opacity: .75; margin-top: 2px; }
+.shop .own { font-style: normal; color: var(--spice); font-size: 15px; min-width: 2ch; text-align: right; }
+.shop button { padding: 9px 14px; font-size: 14px; }
+.shop button:disabled, .auth button:disabled { opacity: .45; pointer-events: none; }
+.cur { font-style: normal; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-weight: 800; margin-right: 1px; }
+
+/* ================= short landscape screens (phones, installed app) ================= */
+@media (max-height: 520px) and (orientation: landscape) {
+  /* lobby: two columns — title + actions left, pairing + racers right */
+  .menu:not(.hidden) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); align-content: center; align-items: center;
+    grid-template-areas: "brand lobby" "btns lobby" "acct lobby" "gfx lobby" "wait lobby";
+    gap: 8px 18px; overflow-y: auto; overscroll-behavior: contain;
+    padding: max(10px, var(--safe-t)) max(14px, var(--safe-r)) max(10px, var(--safe-b)) max(14px, var(--safe-l)); }
+  .menu > .brand { grid-area: brand; margin: 0; }
+  .menu > .lobby { grid-area: lobby; flex-direction: column; flex-wrap: nowrap; gap: 8px; align-self: center; justify-self: stretch; }
+  .menu > .menu-btns { grid-area: btns; gap: 8px; }
+  .menu > .acct { grid-area: acct; }
+  .menu > .gfx { grid-area: gfx; justify-self: center; }
+  .menu > .waithost { grid-area: wait; justify-self: center; font-size: 13px; }
+  .menu > .help { display: none; }
+  .brand .kicker, .brand .tag { display: none; }
+  .brand h1 { font-size: clamp(30px, 11vh, 54px); margin: 0; }
+  .pair { position: static; padding: 8px 10px; gap: 10px; align-self: stretch; }
+  .qr img { width: 72px; height: 72px; }
+  .step { font-size: 9px; letter-spacing: .14em; }
+  .code { font-size: 24px; margin: 2px 0; }
+  .url { font-size: 11px; }
+  .players { min-width: 0; max-width: none; padding: 8px 12px; border-radius: 12px; }
+  .ph { font-size: 11px; margin-bottom: 4px; }
+  .plist { max-height: min(96px, 24vh); gap: 4px; }
+  .plist li { font-size: 14px; }
+  .join { margin-top: 6px; }
+  .joincode { width: 74px; font-size: 12px; padding: 5px; }
+  .joinbtn { padding: 6px 10px; font-size: 10px; }
+  .go { font-size: 17px; padding: 11px 26px; }
+  .menu-btns .driver { font-size: 12px; padding: 9px 12px; }
+  .mute { top: max(8px, var(--safe-t)); right: max(8px, var(--safe-r)); padding: 6px 10px; font-size: 14px; }
+
+  /* driver select: name + class left, stats + LOCK IN right, cards along the bottom */
+  .sel-top { top: max(8px, var(--safe-t)); left: max(12px, var(--safe-l)); gap: 12px; }
+  .sel-top .back { font-size: 11px; padding: 7px 14px; }
+  .sel-title { font-size: 16px; }
+  .sel-info { top: calc(max(8px, var(--safe-t)) + 42px); left: max(14px, var(--safe-l)); right: max(14px, var(--safe-r)); width: auto;
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 18px; align-items: start;
+    grid-template-areas: "num stats" "name stats" "tag confirm" "class confirm"; }
+  .sel-num { grid-area: num; font-size: 14px; }
+  .sel-name { grid-area: name; font-size: clamp(24px, 8vh, 40px); margin: 0 0 2px; }
+  .sel-tag { grid-area: tag; font-size: 11px; }
+  .sel-class { grid-area: class; justify-self: start; margin: 6px 0 0; padding: 3px 10px; font-size: 10px; }
+  .stats { grid-area: stats; gap: 3px; margin: 0; }
+  .stat { grid-template-columns: 76px 1fr; font-size: 10px; letter-spacing: .12em; }
+  .pips { gap: 3px; } .pips i { width: 20px; height: 9px; }
+  .confirm { grid-area: confirm; justify-self: start; align-self: end; font-size: 16px; padding: 9px 30px; margin-top: 8px; }
+  .sel-hint { display: none; }
+  .roster { bottom: max(4px, var(--safe-b)); padding: 14px max(14px, var(--safe-r)) 4px max(14px, var(--safe-l)); gap: 6px; }
+  .card { width: 64px; height: 82px; }
+  .card-num { font-size: 15px; right: 10px; }
+  .card-name { font-size: 8px; padding: 3px 4px; }
+  .card.on { transform: translateY(-8px) scale(1.08); }
+
+  /* results: header + buttons left, standings right */
+  .results:not(.hidden) { display: grid; grid-template-columns: auto minmax(0, 1fr); align-content: center; gap: 10px 18px; overflow-y: auto;
+    grid-template-areas: "head list" "btns list" "wait list";
+    padding: max(10px, var(--safe-t)) max(14px, var(--safe-r)) max(10px, var(--safe-b)) max(14px, var(--safe-l)); }
+  .results > .res-head { grid-area: head; flex-direction: column; gap: 6px; }
+  .results > ol { grid-area: list; width: 100%; gap: 3px; align-self: center; }
+  .results > .res-btns { grid-area: btns; flex-direction: column; gap: 8px; }
+  .results > .waithost2 { grid-area: wait; font-size: 13px; }
+  .res-face { width: 64px; height: 80px; }
+  .results h2 { font-size: clamp(26px, 9vh, 40px); }
+  .results li { grid-template-columns: 26px 6px 1fr auto 70px; gap: 8px; padding: 4px 10px; font-size: 13px; }
+  .results li .sc { font-size: 11px; }
+  .results li .rk { font-size: 15px; } .results li .tm { font-size: 13px; } .results li { line-height: 1.15; min-height: 0; }
+  .res-btns button { font-size: 14px; padding: 9px 18px; }
+
+  /* account sheet fits short screens too */
+  .sheet { padding: 16px 16px 14px; max-height: calc(100dvh - 20px); }
+  .sheet h3 { font-size: 20px; }
+  .shop li { padding: 7px 10px; }
+}
+@media (max-height: 360px) and (orientation: landscape) {
+  .brand h1 { font-size: 30px; }
+  .qr img { width: 60px; height: 60px; }
+  .stats .stat span { font-size: 9px; }
+}
