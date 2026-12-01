@@ -141,18 +141,18 @@ export function terrainMaterial(sunDir = new THREE.Vector3(-0.55, 0.32, 0.4).nor
           float st = smoothstep(0.5, 0.62, vnoise(P.xz * 0.8 + 3.0));
           vec3 strewn = mix(sand * 0.96, mix(${lin('#a68a6c')}, ${lin('#c9ad8a')}, hash12(floor(P.xz * 0.8))), st * 0.85);
           rock = mix(strewn, paved, smoothstep(0.05, 0.6, roadM));
-          road = paved;
+          road = mix(road, paved, rockM); // only where the paving actually is
         } else if (style > 2.5) {
           // canyon floor: smooth slickrock with sand pockets; walls show the strata
           float pocket = smoothstep(0.0, 0.5, vnoise(P.xz * 0.07) + 0.3 * vnoise(P.xz * 0.5));
           vec3 floorC = mix(rock, ${lin('#c47a48')}, 0.35);
           rock = mix(floorC, rock, smoothstep(0.15, 0.45, slope));
           rock = mix(rock, sand, pocket * (1.0 - smoothstep(0.2, 0.4, slope)) * 0.75);
-          road = mix(road, rock, 0.55);
+          road = mix(road, rock, 0.55 * rockM);
         } else if (style > 1.5) {
           float cover = smoothstep(-0.1, 0.45, vnoise(P.xz * 0.06) + 0.35 * vnoise(P.xz * 0.4));
           rock = mix(rock, sand, cover * 0.6);
-          road = mix(road, rock, 0.35);
+          road = mix(road, rock, 0.35 * rockM);
         }
 
         vec3 ground = mix(sand, rock, rockM);

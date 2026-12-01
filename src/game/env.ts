@@ -173,6 +173,16 @@ export class Environment {
     scene.add(sun, sun.target);
   }
 
+  /** Shadow detail for a quality tier (can change live). */
+  setShadows(size: number, ext: number, radius: number) {
+    const sh = this.sun.shadow;
+    if (sh.mapSize.x !== size) { sh.mapSize.set(size, size); sh.map?.dispose(); sh.map = null; }
+    const sc = sh.camera;
+    sc.left = sc.bottom = -ext; sc.right = sc.top = ext;
+    sc.updateProjectionMatrix();
+    sh.radius = radius;
+  }
+
   update(camera: THREE.Camera, focus: THREE.Vector3, time: number) {
     this.sky.position.copy(camera.position);
     this.skyMat.uniforms.uTime.value = time;

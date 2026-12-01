@@ -27,7 +27,7 @@ export function runProbe(game: Game, SECONDS = 70) {
     };
   }
   let offTrack = 0;
-  if (game.phase !== 'race' && game.phase !== 'countdown') { game.action('start'); game.action('start'); }
+  if (game.phase !== 'race' && game.phase !== 'countdown') { game.startRace(); }
   for (let t = 0; t < SECONDS; t += STEP) {
     if (game.world.surfaceAt(game.player.pos.x, game.player.pos.z) === 'sand') offTrack++;
     (game as any).update(STEP);

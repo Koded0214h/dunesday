@@ -5,6 +5,13 @@ import type { Particles } from './fx';
 
 type State = 'idle' | 'stalk' | 'tell' | 'breach';
 
+/** Worm decisions, made by the session leader and mirrored on every other screen. */
+export type WormEvent =
+  | { e: 'hunt'; id: string; side: number; st: number }
+  | { e: 'tell'; x: number; z: number; sx: number; sz: number }
+  | { e: 'giveup' }
+  | { e: 'amb'; x: number; z: number; a: number };
+
 const SAND = new THREE.Color('#d9a066');
 const SAND_DARK = new THREE.Color('#a8703f');
 const SAND_PALE = new THREE.Color('#ecc996');
@@ -261,6 +268,12 @@ export class Worm {
   onHit: (car: Car) => void = () => {};
   onBreach: (pos: THREE.Vector3, colossal: boolean) => void = () => {};
   onGiveUp: (car: Car) => void = () => {};
+  /** Authority (the session leader) decides transitions; other screens just mirror them. */
+  authority = true;
+  /** Fired on the authority for every decision, so it can be broadcast. */
+  onEvent: (e: WormEvent) => void = () => {};
+  /** Where the last breach erupted (for near-miss checks). */
+  readonly lastBreach = new THREE.Vector3(0, -999, 0);
 
   private readonly R: number;
   private readonly SEG: number;
@@ -316,18 +329,50 @@ export class Worm {
   get dangerPos() { return this.state === 'breach' ? this.head : this.moundPos; }
   get telling() { return this.state === 'tell'; }
 
-  hunt(car: Car) {
-    if (this.state !== 'idle' || this.colossal) return false;
+  hunt(car: Car, sideSign = Math.random() < 0.5 ? -1 : 1, stalkTime = 2.4 + Math.random() * 0.8) {
+    if (this.state !== 'idle' || this.colossal || car.wormImmune > 0) return false;
     this.state = 'stalk';
     this.target = car;
     this.ambient = false;
     this.t = 0;
-    this.stalkTime = 2.4 + Math.random() * 0.8;
+    this.stalkTime = stalkTime;
     const f = car.forward;
-    const s = Math.random() < 0.5 ? -1 : 1;
-    this.side.set(-f.z * s, 0, f.x * s);
+    this.side.set(-f.z * sideSign, 0, f.x * sideSign);
     this.mound.visible = true;
+    if (this.authority) this.onEvent({ e: 'hunt', id: car.id, side: sideSign, st: stalkTime });
     return true;
+  }
+
+  /** Mirror an event decided by the authority. */
+  apply(ev: WormEvent, carById: (id: string) => Car | undefined) {
+    if (ev.e === 'hunt') {
+      const car = carById(ev.id);
+      if (!car) return;
+      this.forceIdle();
+      const imm = car.wormImmune;
+      car.wormImmune = 0;
+      this.hunt(car, ev.side, ev.st);
+      car.wormImmune = imm;
+    } else if (ev.e === 'tell') {
+      this.beginTell(new THREE.Vector3(ev.x, 0, ev.z), new THREE.Vector3(ev.sx, 0, ev.sz));
+    } else if (ev.e === 'giveup') {
+      const t = this.target;
+      this.giveUp();
+      if (t) this.onGiveUp(t);
+    } else if (ev.e === 'amb') {
+      this.forceIdle();
+      this.ambient = true;
+      this.target = null;
+      this.startBreach(new THREE.Vector3(ev.x, 0, ev.z), new THREE.Vector3(Math.cos(ev.a), 0, Math.sin(ev.a)));
+    }
+  }
+
+  /** Drop whatever it was doing (new race / resync). */
+  forceIdle() {
+    this.state = 'idle';
+    this.mound.visible = false;
+    this.model.root.visible = false;
+    this.target = null;
   }
 
   /** Spectacle breach somewhere visible but not on top of anyone. */
@@ -336,8 +381,10 @@ export class Worm {
     if (!this.colossal && this.world.inRock(at.x, at.z, 12)) return;
     this.ambient = true;
     this.target = null;
-    const a = Math.random() * Math.PI * 2;
-    this.startBreach(at, dir ?? new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
+    const a = dir ? Math.atan2(dir.z, dir.x) : Math.random() * Math.PI * 2;
+    this.startBreach(at, new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
+    // the colossus is local scenery; ordinary worms are shared with the session
+    if (this.authority && !this.colossal) this.onEvent({ e: 'amb', x: Math.round(at.x), z: Math.round(at.z), a: +a.toFixed(3) });
   }
 
   private startBreach(p: THREE.Vector3, dir: THREE.Vector3) {
@@ -352,6 +399,7 @@ export class Worm {
     for (let i = 0; i < this.SEG; i++) this.segs[i].set(p.x - this.dir.x * i * 0.3, g - deep - i * this.SP, p.z - this.dir.z * i * 0.3);
     this.head.set(p.x, g - deep, p.z);
     this.model.root.visible = true;
+    this.lastBreach.set(p.x, g, p.z);
     const burstAt = new THREE.Vector3(p.x, g, p.z);
     const k = this.colossal ? 3 : 1;
     this.fx.burst(burstAt, 110, 30 * k, SAND, 3.5 * k);
@@ -403,16 +451,26 @@ export class Worm {
         SAND, 0.6, 2.5 + Math.random() * 2.5, 1.3, { grow: 2.2, gravity: 4 },
       );
     }
-    if (this.world.inRock(car.pos.x, car.pos.z, -4)) { this.giveUp(); this.onGiveUp(car); return; }
+    if (!this.authority) return; // transitions come from the leader
+    if (this.world.inRock(car.pos.x, car.pos.z, -4) || car.wormImmune > 0) {
+      this.giveUp(); this.onGiveUp(car); this.onEvent({ e: 'giveup' }); return;
+    }
     if (this.t >= this.stalkTime) {
       const p = new THREE.Vector3(car.pos.x + car.vel.x * 0.75, 0, car.pos.z + car.vel.z * 0.75);
-      if (this.world.inRock(p.x, p.z, 8)) { this.giveUp(); this.onGiveUp(car); return; }
-      this.state = 'tell';
-      this.t = 0;
-      this.p0.copy(p);
-      this.p0.y = this.groundAt(p.x, p.z);
-      this.moundPos.copy(this.p0);
+      if (this.world.inRock(p.x, p.z, 8)) { this.giveUp(); this.onGiveUp(car); this.onEvent({ e: 'giveup' }); return; }
+      this.beginTell(p, this.side);
+      this.onEvent({ e: 'tell', x: +p.x.toFixed(2), z: +p.z.toFixed(2), sx: +this.side.x.toFixed(3), sz: +this.side.z.toFixed(3) });
     }
+  }
+
+  /** Lock the spot and show a swirling sand vortex: the player's cue to swerve. */
+  private beginTell(p: THREE.Vector3, side: THREE.Vector3) {
+    this.state = 'tell';
+    this.t = 0;
+    this.side.copy(side);
+    this.p0.set(p.x, this.groundAt(p.x, p.z), p.z);
+    this.moundPos.copy(this.p0);
+    this.mound.visible = true;
   }
 
   private updateTell(dt: number) {
@@ -492,7 +550,7 @@ export class Worm {
     // collisions (never for the colossus)
     if (!this.colossal) {
       for (const car of cars) {
-        if (this.hit.has(car)) continue;
+        if (this.hit.has(car) || car.wormImmune > 0) continue;
         for (let i = 0; i < this.SEG; i += 2) {
           const sp = this.segs[i];
           const r = R * (1 - (i / this.SEG) * 0.48) + car.radius + (i === 0 ? 1.5 : 0);

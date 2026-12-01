@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
-  <meta name="theme-color" content="#1d130c" />
+  <meta name="theme-color" content="#120a06" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -15,46 +15,85 @@
   <link rel="stylesheet" href="/src/controller.css" />
 </head>
 <body>
+  <!-- Join -->
   <section id="join" class="screen">
     <h1>DUNESDAY</h1>
     <p class="sub">Phone controller</p>
-    <input id="code" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+    <div class="row">
+      <input id="code" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+      <input id="name" maxlength="16" placeholder="Your name" autocomplete="off" spellcheck="false" />
+    </div>
     <div class="modes" id="modes">
       <button class="opt" data-mode="tilt"><b>TILT</b><small>steer like a wheel</small></button>
       <button class="opt" data-mode="buttons"><b>BUTTONS</b><small>◀ ▶ pads</small></button>
-      <button class="opt" data-mode="stick"><b>JOYSTICK</b><small>drag your thumb</small></button>
+      <button class="opt" data-mode="stick"><b>DRAG WHEEL</b><small>turn it with your thumb</small></button>
     </div>
     <button id="connect">CONNECT</button>
-    <p class="hint">Hold your phone sideways. You can switch steering mode any time.</p>
-    <p class="ios-tip hidden" id="iosTip">For true fullscreen on iPhone: tap <b>Share</b> → <b>Add to Home Screen</b>, then open it from there.</p>
+    <p class="ios-tip hidden" id="iosTip">For true fullscreen on iPhone: <b>Share</b> → <b>Add to Home Screen</b>, then open it from there.</p>
     <p class="err" id="err"></p>
   </section>
 
+  <!-- Cockpit -->
   <section id="pad" class="screen hidden">
     <header>
-      <div class="stat"><b id="pos">–</b><span id="posT">/6</span></div>
-      <div class="stat lap">LAP <b id="lap">1</b>/<span id="laps">3</span></div>
-      <div class="bars">
-        <div class="bar spice"><i id="spice"></i></div>
-        <div class="bar water"><i id="water"></i></div>
-        <div class="bar heat"><i id="heat"></i></div>
-      </div>
       <button class="mini" id="mode">TILT</button>
       <button class="mini" id="cal">CENTER</button>
       <button class="mini" id="inv">INVERT</button>
+      <button class="mini" id="auto">AUTO GAS</button>
+      <span class="spacer"></span>
+      <span class="who" id="who"></span>
       <button class="mini" id="reset">RESET</button>
       <button class="mini start" id="start">START</button>
     </header>
-    <div class="left">
-      <div class="wheel" id="wheel"><div class="spoke"></div><div class="hub"></div></div>
-      <div class="tpad" data-k="left">◀</div>
-      <div class="tpad" data-k="right">▶</div>
-      <div class="stick" id="stick"><div class="track"></div><div class="knob" id="knob"></div><span>drag left / right</span></div>
-    </div>
-    <div class="right">
-      <div class="btn brake" data-k="brake">BRAKE</div>
-      <div class="btn drift" data-k="drift">DRIFT</div>
-      <div class="btn boost" data-k="boost">BOOST</div>
+
+    <div class="cockpit">
+      <!-- steering -->
+      <div class="left" id="left">
+        <svg class="wheel" id="wheel" viewBox="-100 -100 200 200" aria-hidden="true">
+          <defs>
+            <radialGradient id="rimG" cx="50%" cy="40%" r="60%"><stop offset="0" stop-color="#4a3a30"/><stop offset="1" stop-color="#1b130e"/></radialGradient>
+            <linearGradient id="hubG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a2d24"/><stop offset="1" stop-color="#140d09"/></linearGradient>
+          </defs>
+          <circle r="88" fill="none" stroke="url(#rimG)" stroke-width="20"/>
+          <circle r="88" fill="none" stroke="#000" stroke-opacity=".35" stroke-width="2" stroke-dasharray="3 5"/>
+          <path d="M-70 -46 A84 84 0 0 1 -46 -70" stroke="#2b211b" stroke-width="22" fill="none"/>
+          <path d="M70 -46 A84 84 0 0 0 46 -70" stroke="#2b211b" stroke-width="22" fill="none"/>
+          <rect x="-4" y="-98" width="8" height="18" rx="2" fill="#ff8a1e"/>
+          <path d="M-80 10 L-28 6 L-22 24 L-60 52 Z" fill="url(#hubG)"/>
+          <path d="M80 10 L28 6 L22 24 L60 52 Z" fill="url(#hubG)"/>
+          <path d="M-14 30 L14 30 L10 82 L-10 82 Z" fill="url(#hubG)"/>
+          <circle r="32" fill="url(#hubG)" stroke="#5a4334" stroke-width="2"/>
+          <text y="7" text-anchor="middle" font-family="Michroma" font-size="15" fill="#ff8a1e">D</text>
+        </svg>
+        <div class="tpad" data-k="left">◀</div>
+        <div class="tpad" data-k="right">▶</div>
+      </div>
+
+      <!-- dashboard -->
+      <div class="dash">
+        <div class="dash-top">
+          <div class="pos"><b id="pos">–</b><span id="posT">/6</span></div>
+          <div class="lap">LAP <b id="lap">1</b>/<span id="laps">3</span></div>
+        </div>
+        <div class="gauges">
+          <canvas id="speedo" width="220" height="220"></canvas>
+          <canvas id="map" width="220" height="220"></canvas>
+        </div>
+        <div class="dash-bottom">
+          <div class="g"><span>SPICE</span><div class="bar spice"><i id="spice"></i></div></div>
+          <div class="g"><span>WATER</span><div class="bar water"><i id="water"></i></div></div>
+          <div class="lamp" id="lamp" title="Tremor">WORM</div>
+        </div>
+        <div class="heat"><i id="heat"></i></div>
+      </div>
+
+      <!-- pedals & levers -->
+      <div class="right">
+        <div class="nos" data-k="boost"><div class="nos-cap">NOS</div></div>
+        <div class="handbrake" data-k="drift"><div class="lever"></div><span>DRIFT</span></div>
+        <div class="pedal brake" data-k="brake"><span>BRAKE</span></div>
+        <div class="pedal gas" data-k="gas"><span>GAS</span></div>
+      </div>
     </div>
     <div class="danger" id="danger"></div>
     <div class="banner" id="banner"></div>

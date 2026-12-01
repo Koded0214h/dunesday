@@ -21,6 +21,9 @@ export class Particles {
   private seed: Float32Array;
   private cursor = 0;
 
+  /** Fraction of emitted particles kept (graphics quality). */
+  density = 1;
+  private forced = false;
   constructor(max = 4000) {
     this.max = max;
     this.pos = new Float32Array(max * 3);
@@ -107,6 +110,7 @@ export class Particles {
     color: THREE.Color, alpha: number, size: number, life: number,
     opts: { grow?: number; drag?: number; gravity?: number; glow?: boolean } = {},
   ) {
+    if (this.density < 1 && !this.forced && Math.random() > this.density) return;
     const i = this.cursor;
     this.cursor = (this.cursor + 1) % this.max;
     this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z;
@@ -125,6 +129,7 @@ export class Particles {
 
   /** Big plume of sand, e.g. a worm breach. */
   burst(p: THREE.Vector3, count: number, power: number, color: THREE.Color, size = 3) {
+    this.forced = true; // big moments (worm breaches) stay full on every quality tier
     for (let k = 0; k < count; k++) {
       const a = Math.random() * Math.PI * 2;
       const up = 0.4 + Math.random();
@@ -136,6 +141,7 @@ export class Particles {
         { grow: 2.4, drag: 1.2, gravity: 9 },
       );
     }
+    this.forced = false;
   }
 
   update(dt: number) {

@@ -1,4 +1,7 @@
-/** Synthesised audio — no sound files needed. Engine drone, worm rumble, wind and blips. */
+/** Synthesised audio (engine drone, worm rumble, wind, blips) plus a few recorded clips. */
+/** Overall volume. */
+const MASTER = 0.75;
+
 export class Sfx {
   ctx: AudioContext | null = null;
   private master!: GainNode;
@@ -16,8 +19,9 @@ export class Sfx {
     const ctx = new AudioContext();
     this.ctx = ctx;
     this.master = ctx.createGain();
-    this.master.gain.value = 0.5;
+    this.master.gain.value = MASTER;
     this.master.connect(ctx.destination);
+    void this.load('knockout', '/sfx/knockout.m4a');
 
     // Engine: two detuned saws through a low-pass
     this.engFilter = ctx.createBiquadFilter();
@@ -29,7 +33,7 @@ export class Sfx {
     this.engOsc.type = 'sawtooth';
     this.engOsc2 = ctx.createOscillator();
     this.engOsc2.type = 'square';
-    this.engOsc2.detune.value = -1200;
+    this.engOsc2.detune.value = 702; // a fifth up: gives laptop/phone speakers something they can actually play
     this.engOsc.connect(this.engFilter);
     this.engOsc2.connect(this.engFilter);
     this.engFilter.connect(this.engGain).connect(this.master);
@@ -58,16 +62,17 @@ export class Sfx {
     wind.start();
   }
 
-  setMuted(m: boolean) { this.muted = m; if (this.master) this.master.gain.value = m ? 0 : 0.5; }
+  setMuted(m: boolean) { this.muted = m; if (this.master) this.master.gain.value = m ? 0 : MASTER; }
 
-  engine(speed: number, boosting: boolean, on: boolean) {
+  /** @param vol  0..1, e.g. quieter for the lobby's attract race */
+  engine(speed: number, boosting: boolean, on: boolean, vol = 1) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    const f = 55 + speed * 3.2 + (boosting ? 40 : 0);
+    const f = 85 + speed * 3.4 + (boosting ? 45 : 0);
     this.engOsc.frequency.setTargetAtTime(f, t, 0.05);
     this.engOsc2.frequency.setTargetAtTime(f, t, 0.05);
-    this.engFilter.frequency.setTargetAtTime(400 + speed * 35 + (boosting ? 900 : 0), t, 0.08);
-    this.engGain.gain.setTargetAtTime(on ? 0.07 + Math.min(speed, 50) * 0.0016 : 0, t, 0.1);
+    this.engFilter.frequency.setTargetAtTime(750 + speed * 40 + (boosting ? 1100 : 0), t, 0.08);
+    this.engGain.gain.setTargetAtTime(on ? (0.13 + Math.min(speed, 50) * 0.0024) * vol : 0, t, 0.1);
     this.windGain.gain.setTargetAtTime(0.03 + speed * 0.0025, t, 0.2);
     this.windFilter.frequency.setTargetAtTime(500 + speed * 25, t, 0.2);
   }
@@ -90,6 +95,28 @@ export class Sfx {
     o.connect(g).connect(this.master);
     o.start(t);
     o.stop(t + dur);
+  }
+
+  private clips = new Map<string, AudioBuffer>();
+  private clipSrc = new Map<string, AudioBufferSourceNode>();
+  private async load(name: string, url: string) {
+    try {
+      const buf = await (await fetch(url)).arrayBuffer();
+      this.clips.set(name, await this.ctx!.decodeAudioData(buf));
+    } catch { /* missing or undecodable: stay silent */ }
+  }
+  /** Play a recorded clip. A clip already playing restarts instead of stacking. */
+  clip(name: string, vol = 1) {
+    const b = this.clips.get(name);
+    if (!this.ctx || this.muted || !b) return;
+    try { this.clipSrc.get(name)?.stop(); } catch { /* already ended */ }
+    const src = this.ctx.createBufferSource();
+    src.buffer = b;
+    const g = this.ctx.createGain();
+    g.gain.value = vol * 1.4;
+    src.connect(g).connect(this.master);
+    src.start();
+    this.clipSrc.set(name, src);
   }
 
   spice() { this.blip(880, 0.12, 'triangle', 0.08, 500); }

@@ -182,15 +182,13 @@ export function buildThopter(): Thopter {
   }
   wingGeo.rotateX(-Math.PI / 2);
   const membrane = new THREE.MeshStandardMaterial({ color: '#cfc7b8', roughness: 0.45, metalness: 0.35, side: THREE.DoubleSide, transparent: true, opacity: 0.82 });
-  const spar = new THREE.BoxGeometry(7.2, 0.08, 0.1); spar.translate(3.6, 0, -0.42);
   const wings: Thopter['wings'] = [];
   for (const side of [-1, 1]) for (const [z, layer] of [[1.0, 0], [-0.9, 0], [1.0, 1], [-0.9, 1]] as const) {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.85, 2.92 + layer * 0.16, z);
     const w = new THREE.Mesh(wingGeo, membrane);
-    const s = new THREE.Mesh(spar, dark);
     const holder = new THREE.Group();
-    holder.add(w, s);
+    holder.add(w);
     if (side < 0) holder.scale.x = -1;
     holder.rotation.y = side * (layer ? -0.12 : 0.12);
     pivot.add(holder);
@@ -282,6 +280,7 @@ class SpiceHarvest {
   readonly spot: THREE.Vector3;
   private t = 30;
   private wormDone = false;
+  particleRate = 1;
 
   constructor(scene: THREE.Scene, private world: World, private fx: Particles, private colossus: Worm, colliders: Collider[]) {
     const tr = world.track;
@@ -300,7 +299,8 @@ class SpiceHarvest {
 
   update(dt: number, time: number, near: THREE.Vector3) {
     const C = 100;
-    this.t = (this.t + dt) % C;
+    // wall clock, so every screen in a session sees the same harvester run
+    this.t = ((Date.now() / 1000 + 30) % C + C) % C;
     const t = this.t;
     const h = this.harvester, c = this.carry.root, s = this.spot;
     const hover = new THREE.Vector3(s.x + Math.cos(time * 0.2) * 25, s.y + 88 + Math.sin(time * 0.7) * 2, s.z + Math.sin(time * 0.2) * 25);
@@ -328,7 +328,7 @@ class SpiceHarvest {
     for (const r of this.carry.rotors) r.rotation.y += dt * 30;
     // dust and spice: plumes from the stacks, a cloud around the treads, a ring of wormsign
     const close = near.distanceToSquared(s) < 600 * 600;
-    if (!close) return;
+    if (!close || Math.random() > this.particleRate) return;
     const hp = h.position;
     if (!lifted) {
       for (let k = 0; k < 2; k++) {
@@ -357,6 +357,7 @@ class CruisingWorm {
   private readonly R = 8;
   private readonly SEG = 34;
   private readonly SP = 3.8;
+  particleRate = 1;
 
   constructor(scene: THREE.Scene, private world: World, private fx: Particles) {
     this.body = new WormBody(this.R, this.SEG);
@@ -381,8 +382,8 @@ class CruisingWorm {
     return out;
   }
 
-  update(dt: number, time: number, near: THREE.Vector3) {
-    this.s += dt * 26;
+  update(_dt: number, time: number, near: THREE.Vector3, reshape = true) {
+    this.s = (Date.now() / 1000) * 26; // wall clock: the riders are in the same place on every screen
     const R = this.R;
     for (let i = 0; i < this.SEG; i++) {
       const p = this.path(this.s - i * this.SP, this.segs[i]);
@@ -390,7 +391,7 @@ class CruisingWorm {
     }
     this.segs[0].y += 0.5 * R;
     this.segs[1].y += 0.25 * R;
-    this.body.update(this.segs);
+    if (reshape) this.body.update(this.segs);
     const fwd = this.segs[0].clone().sub(this.segs[1]).normalize();
     this.head.group.position.copy(this.segs[0]);
     this.head.group.lookAt(this.segs[0].clone().add(fwd));
@@ -401,7 +402,7 @@ class CruisingWorm {
       f.rotation.y = yaw + (k === 1 ? 0.3 : 0);
     });
     // sand thrown off where the body ploughs through the dunes
-    if (near.distanceToSquared(this.segs[6]) > 700 * 700) return;
+    if (near.distanceToSquared(this.segs[6]) > 700 * 700 || Math.random() > this.particleRate) return;
     for (let k = 0; k < 3; k++) {
       const i = Math.floor(Math.random() * 12);
       const a = this.segs[i], b = this.segs[i + 1];
@@ -532,6 +533,8 @@ function buildThumpers(scene: THREE.Scene, world: World): Thumper[] {
 
 export interface DuneWorld {
   update(dt: number, time: number, focus: THREE.Vector3, leader: THREE.Vector3): void;
+  /** Low tier (phones): cheaper worm reshaping, fewer particles, one less ornithopter. */
+  setLowDetail(low: boolean): void;
   showroomThopter: Thopter;
   debug: { cruiser: unknown; harvest: unknown };
 }
@@ -554,14 +557,23 @@ export function buildDune(scene: THREE.Scene, world: World, fx: Particles, colos
   scene.add(showroomThopter.root);
 
   const target = new THREE.Vector3();
+  let low = false;
+  let frame = 0;
   return {
     showroomThopter,
+    setLowDetail(v) {
+      low = v;
+      flyers[0].root.visible = !v;
+      harvest.particleRate = cruiser.particleRate = v ? 0.4 : 1;
+    },
     debug: { cruiser, harvest },
     update(dt, time, focus, leader) {
       stormMat.uniforms.uTime.value = time;
+      frame++;
       harvest.update(dt, time, focus);
-      cruiser.update(dt, time, focus);
+      cruiser.update(dt, time, focus, !low || frame % 3 === 0);
       flyers.forEach((th, k) => {
+        if (!th.root.visible) return;
         const st = fState[k];
         if (k === 0) target.set(-120 + Math.cos(time * 0.12) * 190, 120 + Math.sin(time * 0.3) * 10, -560 + Math.sin(time * 0.12) * 120);
         else if (k === 1) target.set(harvest.spot.x + Math.cos(time * 0.25 + 2) * 110, harvest.spot.y + 70, harvest.spot.z + Math.sin(time * 0.25 + 2) * 110);

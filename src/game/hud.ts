@@ -11,13 +11,55 @@ export const fmtTime = (s: number) => {
 export interface HudState {
   pos: number; total: number; lap: number; laps: number; time: number;
   speed: number; spice: number; water: number; heat: number;
-  boosting: boolean; danger: number; order: number[];
+  boosting: boolean; danger: number; order: number[]; armor: number; ko: boolean;
 }
 
-export interface Standing { name: string; color: string; time: number | null; isPlayer: boolean; score: number }
+export interface Standing { name: string; color: string; time: number | null; estimate: boolean; mine: boolean; score: number | null; racing: boolean }
+export interface LobbyPlayer { name: string; color: string; device: string; mine: boolean; host: boolean; hero?: string }
+export interface Viewport { x: number; y: number; w: number; h: number }
 
 const CAR_CLASS: Record<string, string> = { apex: 'APEX RALLY RAIDER', raptor: 'RAPTOR TROPHY TRUCK', viper: 'SANDVIPER BUGGY', mammoth: 'MAMMOTH MONSTER RIG' };
 const STAT_NAMES: [keyof Hero['stats'], string][] = [['speed', 'SPEED'], ['accel', 'ACCEL'], ['handling', 'HANDLING'], ['boost', 'BOOST']];
+
+/** Small per-player overlay used in split-screen. */
+class Panel {
+  readonly el: HTMLElement;
+  private t = 0;
+  constructor(parent: HTMLElement) {
+    this.el = document.createElement('div');
+    this.el.className = 'vp';
+    this.el.innerHTML = `
+      <div class="vp-top"><b class="vp-name"></b><span class="vp-pos"></span><span class="vp-lap"></span></div>
+      <div class="vp-bars"><i class="w"></i><i class="s"></i><i class="a"></i><i class="h"></i></div>
+      <div class="vp-warn">WORM SIGN</div>
+      <div class="vp-toast"></div>`;
+    parent.appendChild(this.el);
+  }
+  place(v: Viewport, name: string, color: string) {
+    Object.assign(this.el.style, { left: `${v.x}px`, top: `${v.y}px`, width: `${v.w}px`, height: `${v.h}px` });
+    const n = this.el.querySelector('.vp-name') as HTMLElement;
+    n.textContent = name;
+    n.style.color = color;
+  }
+  update(s: HudState) {
+    (this.el.querySelector('.vp-pos') as HTMLElement).textContent = `${s.pos}${ord(s.pos)}/${s.total}`;
+    (this.el.querySelector('.vp-lap') as HTMLElement).textContent = `LAP ${Math.min(s.lap, s.laps)}/${s.laps}`;
+    const bars = this.el.querySelectorAll<HTMLElement>('.vp-bars i');
+    bars[0].style.transform = `scaleX(${s.water / 100})`;
+    bars[1].style.transform = `scaleX(${s.spice / 100})`;
+    bars[2].style.transform = `scaleX(${Math.max(0, s.armor) / 100})`;
+    bars[3].style.transform = `scaleX(${s.heat / 100})`;
+    this.el.classList.toggle('danger', s.danger > 0.05);
+  }
+  toast(text: string, kind: string) {
+    const t = this.el.querySelector('.vp-toast') as HTMLElement;
+    t.textContent = text;
+    t.className = `vp-toast show ${kind}`;
+    clearTimeout(this.t);
+    this.t = window.setTimeout(() => t.classList.remove('show'), 1300);
+  }
+  remove() { this.el.remove(); }
+}
 
 export class Hud {
   readonly root: HTMLElement;
@@ -36,6 +78,8 @@ export class Hud {
   onConfirm: () => void = () => {};
   onBack: () => void = () => {};
   readonly selectColumns: number;
+  private panels: Panel[] = [];
+  split = false;
 
   constructor(parent: HTMLElement, private heroes: Hero[]) {
     this.root = parent;
@@ -43,6 +87,7 @@ export class Hud {
     parent.innerHTML = `
       <canvas class="speedlines"></canvas>
       <div class="vignette"></div>
+      <div class="panels"></div>
       <div class="hud hidden">
         <div class="tl">
           <div class="pos"><span class="pn">1</span><span class="ps">ST</span><span class="pt">/8</span></div>
@@ -59,6 +104,7 @@ export class Hud {
         <div class="bl">
           <div class="meter water"><span>WATER</span><div class="bar"><i></i></div></div>
           <div class="meter spice"><span>SPICE</span><div class="bar"><i></i></div></div>
+          <div class="meter armor"><span>ARMOR</span><div class="bar"><i></i></div></div>
         </div>
         <div class="br">
           <svg class="gauge" viewBox="0 0 200 200">
@@ -74,6 +120,7 @@ export class Hud {
       <div class="touch hidden">
         <div class="tbtn steer" data-t="left">◀</div>
         <div class="tbtn steer" data-t="right">▶</div>
+        <div class="tbtn tilt-toggle">TILT</div>
         <div class="tright">
           <div class="tbtn small" data-t="brake">BRAKE</div>
           <div class="tbtn" data-t="drift">DRIFT</div>
@@ -86,18 +133,34 @@ export class Hud {
           <h1 data-text="DUNESDAY">DUNESDAY</h1>
           <p class="tag">Ride the deep desert · Harvest the spice · Walk without rhythm</p>
         </div>
-        <button class="go">PRESS START</button>
-        <div class="pair">
-          <div class="qr"><img alt="" /></div>
-          <div class="pair-info">
-            <div class="step">Phone controller</div>
-            <div class="code">····</div>
-            <div class="url"></div>
-            <div class="status">Waiting for phone…</div>
+        <div class="lobby">
+          <div class="pair">
+            <div class="qr"><img alt="" /></div>
+            <div class="pair-info">
+              <div class="step">Scan to race on your phone</div>
+              <div class="step">Session code</div>
+              <div class="code">····</div>
+              <div class="url"></div>
+              <button class="ipnext hidden">wrong address? try next</button>
+            </div>
+          </div>
+          <div class="players">
+            <div class="ph">RACERS <span class="pcount"></span></div>
+            <ul class="plist"></ul>
+            <div class="join">
+              <input class="joincode" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+              <button class="joinbtn">JOIN SESSION</button>
+            </div>
           </div>
         </div>
+        <div class="menu-btns">
+          <button class="driver ghost">DRIVER: <b class="driver-name"></b></button>
+          <button class="go">START RACE</button>
+        </div>
+        <button class="gfx ghost">GRAPHICS: <b class="gfx-name"></b></button>
+        <div class="waithost hidden">Waiting for the host to start…</div>
         <div class="help">
-          <span><b>PHONE</b> tilt to steer · auto-gas</span>
+          <span><b>PHONE</b> scan the code · tilt or tap to steer</span>
           <span><b>KEYS</b> WASD · SPACE drift · SHIFT boost · R reset</span>
           <span><b>PAD</b> stick · RT gas · RB drift · X boost</span>
         </div>
@@ -113,8 +176,8 @@ export class Hud {
           <div class="sel-tag"></div>
           <div class="sel-class"></div>
           <div class="stats"></div>
-          <button class="confirm">RACE!</button>
-          <div class="sel-hint">◀ ▶ tilt or arrows to choose · START to race</div>
+          <button class="confirm">LOCK IN</button>
+          <div class="sel-hint">◀ ▶ tilt or arrows to choose · ENTER to lock in</div>
         </div>
         <div class="roster"></div>
       </div>
@@ -122,14 +185,19 @@ export class Hud {
         <div class="res-head"><img class="res-face" alt="" /><h2>RESULTS</h2></div>
         <ol></ol>
         <div class="res-btns"><button class="again">RACE AGAIN</button><button class="change ghost">CHANGE DRIVER</button></div>
+        <div class="waithost2 hidden">Waiting for the host…</div>
       </div>
+      <div class="soundhint hidden">🔇 Click anywhere to turn on sound</div>
       <button class="mute" title="Sound">♪</button>
     `;
     const q = <T extends HTMLElement>(s: string) => parent.querySelector(s) as T;
     for (const [k, s] of Object.entries({
       hud: '.hud', pn: '.pn', ps: '.ps', pt: '.pt', ln: '.ln', lt: '.lt', time: '.time', heat: '.heat-bar i', heatBox: '.heat',
       warn: '.warn', water: '.water i', spice: '.spice i', spd: '.spd b', gauge: '.g-fg', boostflag: '.boostflag', toast: '.toast', count: '.count',
-      vignette: '.vignette', menu: '.menu', code: '.code', url: '.url', status: '.status', qr: '.qr img', results: '.results',
+      vignette: '.vignette', menu: '.menu', code: '.code', url: '.url', qr: '.qr img', results: '.results', armor: '.armor i',
+      plist: '.plist', pcount: '.pcount', waithost: '.waithost', waithost2: '.waithost2', joincode: '.joincode', joinbtn: '.joinbtn',
+      ipnext: '.ipnext', panels: '.panels', soundhint: '.soundhint', tiltToggle: '.tilt-toggle', minimap: '.minimap',
+      driver: '.driver', driverName: '.driver-name', gfx: '.gfx', gfxName: '.gfx-name',
       list: '.results ol', touch: '.touch', go: '.go', again: '.again', change: '.change', mute: '.mute', board: '.board',
       banner: '.banner', select: '.select', roster: '.roster', selName: '.sel-name', selTag: '.sel-tag', selClass: '.sel-class',
       selNum: '.sel-num', stats: '.stats', confirm: '.confirm', back: '.back', resFace: '.res-face', ticks: '.ticks',
@@ -162,20 +230,49 @@ export class Hud {
   get changeButton() { return this.el.change; }
   get muteButton() { return this.el.mute; }
   get touchRoot() { return this.el.touch; }
+  get joinButton() { return this.el.joinbtn; }
+  get joinInput() { return this.el.joincode as HTMLInputElement; }
+  get ipNextButton() { return this.el.ipnext; }
+  get tiltToggle() { return this.el.tiltToggle; }
+  get driverButton() { return this.el.driver; }
+  get gfxButton() { return this.el.gfx; }
+  setGfx(label: string) { this.el.gfxName.textContent = label; }
+  soundHint(v: boolean) { this.el.soundhint.classList.toggle('hidden', !v); }
+  setDriver(name: string, color: string) { this.el.driverName.textContent = name; this.el.driverName.style.color = color; }
 
   showMenu(v: boolean) { this.el.menu.classList.toggle('hidden', !v); }
   showHud(v: boolean) { this.el.hud.classList.toggle('hidden', !v); if (!v) this.clearLines(); }
   showTouch(v: boolean) { this.el.touch.classList.toggle('hidden', !v); }
   showSelect(v: boolean) { this.el.select.classList.toggle('hidden', !v); }
 
-  setPairing(code: string, url: string, qrDataUrl: string) {
+  setPairing(code: string, url: string, qrDataUrl: string, moreIps: boolean) {
     this.el.code.textContent = code;
     this.el.url.textContent = url.replace(/^https?:\/\//, '');
     (this.el.qr as HTMLImageElement).src = qrDataUrl;
+    this.el.ipnext.classList.toggle('hidden', !moreIps);
   }
-  setPairStatus(text: string, ok: boolean) {
-    this.el.status.textContent = text;
-    this.el.status.classList.toggle('ok', ok);
+
+  setLobby(players: LobbyPlayer[], isHost: boolean, online: boolean) {
+    this.el.pcount.textContent = players.length ? `(${players.length})` : '';
+    this.el.plist.innerHTML = players.map((p) => `
+      <li class="${p.mine ? 'mine' : ''}"><span class="sw" style="background:${p.color}"></span>
+      <span class="nm">${escapeHtml(p.name)}${p.hero ? ` <em>${escapeHtml(p.hero)}</em>` : ''}</span><span class="dv">${p.device}${p.host ? ' · host' : ''}</span></li>`).join('')
+      || '<li class="empty">Connecting…</li>';
+    this.el.go.classList.toggle('hidden', !isHost);
+    this.el.waithost.classList.toggle('hidden', isHost);
+    this.el.again.classList.toggle('hidden', !isHost);
+    this.el.waithost2.classList.toggle('hidden', isHost);
+    this.el.go.textContent = online && players.length > 1 ? 'START SESSION RACE' : 'START RACE';
+  }
+
+  /** Split-screen: one mini panel per viewport; the big HUD hides its per-player parts. */
+  setViewports(vps: Viewport[], names: { name: string; color: string }[]) {
+    this.split = vps.length > 1;
+    this.el.hud.classList.toggle('split', this.split);
+    while (this.panels.length > (this.split ? vps.length : 0)) this.panels.pop()!.remove();
+    if (!this.split) return;
+    while (this.panels.length < vps.length) this.panels.push(new Panel(this.el.panels));
+    vps.forEach((v, i) => this.panels[i].place(v, names[i]?.name ?? `P${i + 1}`, names[i]?.color ?? '#fff'));
   }
 
   setPortraits(urls: string[]) {
@@ -211,9 +308,11 @@ export class Hud {
     c.classList.remove('pop');
     void c.offsetWidth;
     if (text) c.classList.add('pop');
+    this.showHud(true);
   }
 
-  toast(text: string, kind: 'good' | 'bad' | 'info' = 'info') {
+  toast(text: string, kind: 'good' | 'bad' | 'info' = 'info', panel = -1) {
+    if (this.split && panel >= 0 && this.panels[panel]) { this.panels[panel].toast(text, kind); return; }
     const t = this.el.toast;
     t.textContent = text;
     t.className = `toast ${kind}`;
@@ -234,7 +333,12 @@ export class Hud {
     this.bannerTimer = window.setTimeout(() => b.classList.remove('show'), 2600);
   }
 
-  update(s: HudState) {
+  update(s: HudState, panel = -1) {
+    if (this.split) {
+      if (panel >= 0) this.panels[panel]?.update(s);
+      this.el.time.textContent = fmtTime(s.time);
+      return;
+    }
     this.el.pn.textContent = String(s.pos);
     this.el.ps.textContent = ord(s.pos);
     this.el.pt.textContent = `/${s.total}`;
@@ -249,6 +353,8 @@ export class Hud {
     this.el.boostflag.classList.toggle('on', s.boosting);
     this.el.water.style.transform = `scaleX(${s.water / 100})`;
     this.el.spice.style.transform = `scaleX(${s.spice / 100})`;
+    this.el.armor.style.transform = `scaleX(${Math.max(0, s.armor) / 100})`;
+    this.el.armor.closest('.meter')!.classList.toggle('low', s.armor < 35);
     this.el.heat.style.transform = `scaleX(${s.heat / 100})`;
     this.el.heatBox.classList.toggle('hot', s.heat > 70);
     this.el.water.closest('.meter')!.classList.toggle('low', s.water < 30);
@@ -259,13 +365,15 @@ export class Hud {
       this.lastOrder = key;
       this.el.board.innerHTML = s.order.map((ci, k) => {
         const r = this.racers[ci];
-        return `<li class="${r.player ? 'me' : ''}"><b>${k + 1}</b><i style="background:${r.color}"></i><span>${r.name}</span></li>`;
+        if (!r) return '';
+        return `<li class="${r.player ? 'me' : ''}"><b>${k + 1}</b><i style="background:${r.color}"></i><span>${escapeHtml(r.name)}</span></li>`;
       }).join('');
     }
     this.drawSpeedLines(s.speed, s.boosting);
   }
 
   private clearLines() { this.lines.clearRect(0, 0, this.linesCv.width, this.linesCv.height); }
+  clearEffects() { this.el.vignette.style.opacity = '0'; this.clearLines(); }
 
   private drawSpeedLines(speed: number, boosting: boolean) {
     const cv = this.linesCv;
@@ -321,7 +429,7 @@ export class Hud {
     return [15 + (x - b.minX) * b.scale, 15 + (z - b.minZ) * b.scale];
   }
 
-  drawMinimap(cars: { x: number; z: number; color: string; player: boolean }[], worm: { x: number; z: number; r: number } | null) {
+  drawMinimap(cars: { x: number; z: number; color: string; mine: boolean }[], worm: { x: number; z: number } | null) {
     const g = this.mini;
     g.clearRect(0, 0, 200, 200);
     if (this.miniBg) g.drawImage(this.miniBg, 0, 0);
@@ -334,27 +442,33 @@ export class Hud {
       g.fillStyle = '#ff3b28';
       g.beginPath(); g.arc(x, y, 3.5, 0, Math.PI * 2); g.fill();
     }
-    for (const c of [...cars].sort((a, b) => Number(a.player) - Number(b.player))) {
+    for (const c of [...cars].sort((a, b) => Number(a.mine) - Number(b.mine))) {
       const [x, y] = this.toMini(c.x, c.z);
       g.fillStyle = c.color;
-      g.strokeStyle = c.player ? '#fff' : 'rgba(0,0,0,0.7)';
-      g.lineWidth = c.player ? 3 : 1.2;
-      g.beginPath(); g.arc(x, y, c.player ? 6.5 : 4.5, 0, Math.PI * 2); g.fill(); g.stroke();
+      g.strokeStyle = c.mine ? '#fff' : 'rgba(0,0,0,0.7)';
+      g.lineWidth = c.mine ? 3 : 1.2;
+      g.beginPath(); g.arc(x, y, c.mine ? 6.5 : 4.5, 0, Math.PI * 2); g.fill(); g.stroke();
     }
   }
 
-  showResults(list: Standing[], face: string) {
+  showResults(list: Standing[], final: boolean, face = '') {
     this.el.results.classList.remove('hidden');
+    (this.el.results.querySelector('h2') as HTMLElement).textContent = final ? 'RESULTS' : 'FINISHED · RACE IN PROGRESS';
+    this.el.again.classList.toggle('disabled', !final);
     (this.el.resFace as HTMLImageElement).src = face;
     this.el.resFace.style.display = face ? '' : 'none';
     this.el.list.innerHTML = list.map((s, i) => `
-      <li class="${s.isPlayer ? 'me' : ''} ${i < 3 ? 'p' + (i + 1) : ''}" style="animation-delay:${i * 70}ms">
+      <li class="${s.mine ? 'me' : ''} ${i < 3 ? 'p' + (i + 1) : ''}" style="animation-delay:${i * 70}ms">
         <span class="rk">${i + 1}</span>
         <span class="sw" style="background:${s.color}"></span>
-        <span class="nm">${s.name}</span>
-        <span class="sc">${s.isPlayer ? `${s.score.toLocaleString()} PTS` : ''}</span>
-        <span class="tm">${s.time === null ? 'DNF' : fmtTime(s.time)}</span>
+        <span class="nm">${escapeHtml(s.name)}</span>
+        <span class="sc">${s.score !== null ? `${s.score.toLocaleString()} PTS` : ''}</span>
+        <span class="tm">${s.racing ? '<em>racing…</em>' : s.time === null ? 'DNF' : (s.estimate ? '~' : '') + fmtTime(s.time)}</span>
       </li>`).join('');
   }
   hideResults() { this.el.results.classList.add('hidden'); }
+}
+
+export function escapeHtml(s: string) {
+  return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 }

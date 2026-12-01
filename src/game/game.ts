@@ -1,106 +1,160 @@
 import * as THREE from 'three';
-import { World, SECTIONS, type Collider } from './world';
-import { Car, MAX_SPICE, MAX_WATER } from './car';
-import { Worm } from './worm';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { World, SECTIONS, type Collider, mulberry32 } from './world';
+import { Car, MAX_SPICE, MAX_WATER, SPICE_REGEN, SPICE_REGEN_DELAY, MAX_ARMOR, KO_TIME, SHIELD_TIME, emptyInput, type CarInput } from './car';
+import { Worm, type WormEvent } from './worm';
 import { Particles, TireTracks } from './fx';
-import { Hud, type Standing } from './hud';
-import { InputManager, type Action } from './input';
+import { Hud, type Standing, type Viewport, type LobbyPlayer } from './hud';
+import { InputManager, type Action, type InputSource } from './input';
+import { ChaseCam } from './camera';
 import { Sfx } from './audio';
 import { Environment } from './env';
 import { Post } from './post';
+import { TIERS, PREFS, detectTier, loadPref, savePref, lowerTier, type Tier, type GfxPref } from './quality';
 import { buildDecor, type Decor, rockMaterial } from './props';
 import { HEROES, buildStanding, capeTime, type HeroFigure } from './heroes';
 import { flameTime } from './cars';
 import { spiceGeometry, waterGroup } from './models';
 import { buildDune, type DuneWorld } from './dune';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import type { Session } from '../net';
 
-export type Phase = 'menu' | 'select' | 'countdown' | 'race' | 'results';
+export type Phase = 'lobby' | 'countdown' | 'race' | 'results';
 
-const LAPS = 3;
+export const LAPS = 3;
 const STEP = 1 / 60;
-const RACERS = 8;
+const SECTORS = 10;
+const MIN_FIELD = 8; // AI fill the grid up to this many cars
+const MAX_LOCAL = 4;
+const FINISH_GRACE = 30; // seconds the race waits for others after the first human finishes
 
-interface AI { lane: number; phase: number; skill: number; boostT: number; stuckT: number; padLover: boolean }
+export interface RaceSpecCar { id: string; owner: number; slot: number; name: string; ai: boolean; hero: number }
+export interface RaceSpec { laps: number; cars: RaceSpecCar[]; seed: number }
+interface RosterEntry { slot: number; name: string; device: string; hero: number }
+
 interface Shot { kind: 'chase' | 'side' | 'trackside' | 'drone'; car: Car; t: number; anchor: THREE.Vector3; side: number }
+interface AI {
+  lane: number; phase: number; skill: number; boostT: number;
+  padLover?: boolean; // lines up on boost pads
+  // human-ish imperfection (AI cars only)
+  wob?: number; wobTarget?: number; wobT?: number; // wandering steering error
+  steerOut?: number; // steering after reaction lag
+  oopsT?: number; oopsKind?: number; oopsDir?: number; // a short mistake in progress
+}
+
+export interface LocalPlayer {
+  slot: number;
+  source: InputSource;
+  name: string;
+  hero: number; // index into HEROES
+  lastSection: number; // for the section banner
+  car: Car | null;
+  cam: ChaseCam;
+  vp: Viewport;
+  hunted: boolean; // a worm is (or was) hunting us
+  breachDist: number; // how close the breach erupted to us
+  wasHit: boolean;
+  boostToast: boolean;
+  wrongWayT: number;
+  edgeWarned: boolean;
+}
 
 const SAND = new THREE.Color('#d9a467');
 const SAND_DARK = new THREE.Color('#b07a45');
-const SPICE_GLOW = new THREE.Color(2.6, 1.1, 0.25);
+const SPICE_GLOW = new THREE.Color(2.6, 1.1, 0.25); // HDR so it blooms
 const BOOST_GLOW = new THREE.Color(3.0, 1.4, 0.4);
 const WATER_GLOW = new THREE.Color(0.4, 1.4, 2.6);
 const SPICE_DUST = new THREE.Color(0.86, 0.43, 0.19);
 const BOLT = new THREE.Color(1.4, 2.4, 4.0);
 const GOLD = new THREE.Color(3.0, 2.3, 0.9);
 const CYAN = new THREE.Color(0.6, 3.0, 3.2);
+/** Held on the grid / in the lobby: brake to a stop without rolling backwards. */
+const HOLD: CarInput = { steer: 0, throttle: 0, brake: 1, drift: false, boost: false, hold: true };
+const KO_FLASH = new THREE.Color('#ffb347');
 
 export class Game {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(64, 1, 0.3, 6000);
   private post: Post | null = null;
   private env: Environment;
-  readonly world: World;
   private decor: Decor;
+  // graphics quality
+  gfxPref: GfxPref = loadPref();
+  tier: Tier = 'mid';
+  private autoTier: Tier = 'mid';
+  private ratio = 1;
+  private fpsT = 0;
+  private fpsN = 0;
+  private fpsSettle = 3; // seconds to ignore after load / changes (shader compiles stutter)
+  private slowWindows = 0;
+  readonly world: World;
   readonly worm: Worm;
+  /** A colossal worm on the horizon: local scenery only, never hits anyone. */
   private colossus: Worm;
-  private dune: DuneWorld;
   readonly fx = new Particles(9000);
   readonly tracks = new TireTracks(9000, 40);
-  /** One car per hero, built once. `cars` is the subset racing right now. */
-  readonly garage: Car[] = [];
   cars: Car[] = [];
-  player: Car;
+  private carById = new Map<string, Car>();
   private ai = new Map<Car, AI>();
   private spice!: { mesh: THREE.InstancedMesh; items: { pos: THREE.Vector3; respawn: number; spin: number }[] };
   private waters: { mesh: THREE.Object3D; pos: THREE.Vector3; respawn: number }[] = [];
+  private padCool = new Map<Car, number>();
+  private geyserHit = new Map<Car, number>();
   private colliders: Collider[] = [];
   readonly input = new InputManager();
   readonly hud: Hud;
   readonly sfx = new Sfx();
+  readonly locals: LocalPlayer[] = [];
+  private rosters = new Map<number, RosterEntry[]>();
+  session: Session | null = null;
 
-  phase: Phase = 'menu';
+  phase: Phase = 'lobby';
+  spec: RaceSpec | null = null;
+  /** ?demo — local cars drive themselves (testing / attract). */
   autopilot = false;
   paused = false;
+  raceTime = 0;
   private time = 0;
-  private raceTime = 0;
+  private flash = 0;
+  private colossusT = 25;
+  private dune!: DuneWorld;
+  private lastKeySel = -9;
+  private shot: Shot | null = null;
+  // driver select (this screen's first player)
+  selecting = false;
+  private selIndex = 0;
+  private selPrev = 0;
+  private selCool = 0;
+  private showroom!: { root: THREE.Group; spot: THREE.Vector3; figures: HeroFigure[]; light: THREE.SpotLight; pedestal: THREE.Group; top: number };
+  private showCars = new Map<number, Car>();
   private countT = 0;
+  /** Seconds until the worm goes looking for a player on its own (leader only). */
+  private wormHunger = 30;
   private lastCount = -1;
   private acc = 0;
-  private shake = 0;
-  private flash = 0;
-  private danger = 0;
-  private fov = 64;
-  private finishOrder: Car[] = [];
+  private firstHumanFinish = -1;
+  private lastSend = 0;
   private lastRear = new Map<Car, [THREE.Vector3, THREE.Vector3]>();
   private wasAir = new Map<Car, number>();
-  private padCool = new Map<Car, number>();
-  private geyserHit = new Map<Car, number>();
-  private nearMissArmed = true;
-  private huntedPlayer = false;
-  private lastSection = -2;
-  private colossusT = 25;
-  private selIndex = 0;
-  private selCool = 0;
-  private shot: Shot | null = null;
-  private showroom: { root: THREE.Group; spot: THREE.Vector3; yaw: number; figures: HeroFigure[]; light: THREE.SpotLight; pedestal: THREE.Group; top: number };
-  private readonly isTouch = matchMedia('(pointer: coarse)').matches;
-  private readonly hq: boolean;
-  onHaptic: (ms: number | number[]) => void = () => {};
+  private startProgress = new Map<Car, number>();
+  readonly isTouch = matchMedia('(pointer: coarse)').matches;
+  /** Hooks the app layer (main.ts) uses to talk to phones. */
+  /** `power` 0..1 sets controller rumble strength (phones just buzz). */
+  onHaptic: (lp: LocalPlayer, ms: number | number[], power: number) => void = () => {};
   onPhase: (p: Phase) => void = () => {};
+  onLobbyChange: () => void = () => {};
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
-    const q = new URLSearchParams(location.search).get('q');
-    this.hq = q ? q !== 'low' : !this.isTouch;
-    const r = new THREE.WebGLRenderer({ canvas, antialias: !this.hq, powerPreference: 'high-performance' });
-    r.setPixelRatio(Math.min(devicePixelRatio, this.hq ? 1.5 : 1.25));
+    // canvas anti-aliasing only matters when there is no post-processing (low tier)
+    const startLow = this.gfxPref === 'low' || (this.gfxPref === 'auto' && this.isTouch);
+    const r = new THREE.WebGLRenderer({ canvas, antialias: startLow, powerPreference: 'high-performance' });
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFShadowMap;
     r.toneMapping = THREE.ACESFilmicToneMapping;
     r.toneMappingExposure = 1.0;
+    r.autoClear = false;
     this.renderer = r;
 
-    this.env = new Environment(r, this.scene, this.hq);
+    this.env = new Environment(r, this.scene, false);
     this.world = new World();
     const tu = this.world.material.userData.uniforms;
     tu.uTrackLen.value = this.world.track.length;
@@ -113,74 +167,148 @@ export class Game {
 
     this.worm = new Worm(this.world, this.fx);
     this.colossus = new Worm(this.world, this.fx, true);
+    this.colossus.authority = false; // pure scenery, never broadcast
     this.scene.add(this.worm.model.root, this.worm.mound, this.colossus.model.root);
     this.worm.onHit = (c) => this.wormHit(c);
     this.worm.onBreach = (p) => this.wormBreach(p, false);
     this.colossus.onBreach = (p) => this.wormBreach(p, true);
     this.dune = buildDune(this.scene, this.world, this.fx, this.colossus, this.colliders);
-    this.worm.onGiveUp = (c) => {
-      if (c === this.player && this.phase === 'race') {
-        this.hud.toast('SAFE ON ROCK', 'good');
-        this.sfx.safe();
-        c.score += 150;
-        this.huntedPlayer = false;
-      }
-    };
+    this.worm.onGiveUp = (c) => this.wormGaveUp(c);
+    this.worm.onEvent = (e) => this.netSend({ t: 'worm', ev: e });
 
-    for (const h of HEROES) {
-      const car = new Car(h, false);
-      car.model.root.visible = false;
-      this.garage.push(car);
-      this.scene.add(car.model.root);
-    }
-    this.player = this.garage[0];
+    const savedHero = HEROES.findIndex((h) => h.id === localStorage.getItem('dunesday-hero'));
+    this.selIndex = savedHero >= 0 ? savedHero : Math.floor(Math.random() * HEROES.length);
     this.showroom = this.buildShowroom();
-
     this.hud = new Hud(uiRoot, HEROES);
     this.hud.setTrack(this.world.track, this.world.rockZones);
+    this.refreshDriverChip();
     this.input.bindTouch(this.hud.touchRoot);
-    this.input.onAction((a) => this.action(a));
-    this.hud.goButton.addEventListener('click', () => { this.sfx.unlock(); this.mobileFullscreen(); this.action('start'); });
-    this.hud.againButton.addEventListener('click', () => { this.sfx.unlock(); this.startRace(this.selIndex); });
-    this.hud.changeButton.addEventListener('click', () => { this.sfx.unlock(); this.enterSelect(); });
-    this.hud.onPick = (i) => { this.sfx.unlock(); this.select(i); };
-    this.hud.onConfirm = () => { this.sfx.unlock(); this.mobileFullscreen(); this.startRace(this.selIndex); };
-    this.hud.onBack = () => this.enterMenu();
-    this.hud.muteButton.addEventListener('click', () => {
-      this.sfx.unlock();
-      this.sfx.setMuted(!this.sfx.muted);
-      this.hud.muteButton.classList.toggle('off', this.sfx.muted);
-    });
-    addEventListener('pointerdown', () => this.sfx.unlock(), { once: true });
-    addEventListener('keydown', () => this.sfx.unlock(), { once: true });
+    this.input.autoGas = this.isTouch;
+    this.input.onAction((a, src) => this.action(a, src));
+    this.hud.goButton.addEventListener('click', () => { this.unlockAudio(); this.mobileFullscreen(); this.action('start', { type: 'local' }); });
+    this.hud.againButton.addEventListener('click', () => { this.unlockAudio(); this.action('start', { type: 'local' }); });
+    this.hud.changeButton.addEventListener('click', () => { this.unlockAudio(); this.openSelect(); });
+    this.hud.driverButton.addEventListener('click', () => { this.unlockAudio(); this.openSelect(); });
+    this.hud.onPick = (i) => { this.unlockAudio(); this.select(i); };
+    this.hud.onConfirm = () => { this.unlockAudio(); this.closeSelect(true); };
+    this.hud.onBack = () => this.closeSelect(false);
     addEventListener('keydown', (e) => {
-      if (this.phase !== 'select' || e.repeat) return;
+      if (!this.selecting || e.repeat) return;
+      if (['ArrowLeft', 'KeyA', 'ArrowRight', 'KeyD'].includes(e.code)) this.lastKeySel = this.time;
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') this.select(this.selIndex - 1);
       if (e.code === 'ArrowRight' || e.code === 'KeyD') this.select(this.selIndex + 1);
       if (e.code === 'ArrowUp' || e.code === 'KeyW') this.select(this.selIndex - this.hud.selectColumns);
       if (e.code === 'ArrowDown' || e.code === 'KeyS') this.select(this.selIndex + this.hud.selectColumns);
+      if (e.code === 'Escape') this.closeSelect(false);
+    });
+    this.hud.muteButton.addEventListener('click', () => {
+      this.unlockAudio();
+      this.sfx.setMuted(!this.sfx.muted);
+      this.hud.muteButton.classList.toggle('off', this.sfx.muted);
+    });
+    this.hud.tiltToggle.addEventListener('click', async () => {
+      if (this.input.useTilt) { this.input.useTilt = false; }
+      else {
+        const ok = await this.input.tilt.enable();
+        this.input.useTilt = ok;
+        if (ok) this.input.tilt.center();
+        else this.hud.toast('No motion sensor — use the buttons', 'info');
+      }
+      this.hud.tiltToggle.classList.toggle('on', this.input.useTilt);
+      this.hud.touchRoot.classList.toggle('tilting', this.input.useTilt);
+    });
+    addEventListener('pointerdown', () => this.unlockAudio());
+    addEventListener('keydown', () => this.unlockAudio(), { once: true });
+
+    this.autoTier = detectTier(r);
+    this.setGfx(this.gfxPref, false);
+    this.hud.gfxButton.addEventListener('click', () => {
+      this.setGfx(PREFS[(PREFS.indexOf(this.gfxPref) + 1) % PREFS.length]);
     });
 
-    if (this.hq) this.post = new Post(r, this.scene, this.camera);
-
-    this.enterMenu();
+    this.refreshLocalPlayers();
+    this.buildPreview();
     addEventListener('resize', () => this.resize());
     this.resize();
+    // browsers keep sound off until the first click/tap: say so instead of being silent
+    setTimeout(() => { if (!this.isTouch && this.sfx.ctx?.state !== 'running') this.hud.soundHint(true); }, 1500);
     // portraits for the driver cards (rendered from the real 3D heroes)
     setTimeout(() => this.renderPortraits(), 60);
+  }
+
+  /** Choose a graphics setting (`auto` uses the detected tier). Applies live. */
+  setGfx(pref: GfxPref, save = true) {
+    this.gfxPref = pref;
+    if (save) savePref(pref);
+    this.applyTier(pref === 'auto' ? this.autoTier : pref);
+  }
+
+  private applyTier(tier: Tier) {
+    const spec = TIERS[tier];
+    this.tier = tier;
+    this.dune?.setLowDetail(tier === 'low');
+    this.ratio = spec.maxRatio;
+    this.env.setShadows(spec.shadow, spec.shadowExt, spec.shadowRadius);
+    this.fx.density = spec.particles;
+    const want = spec.post;
+    const have = this.post?.opts;
+    if (!want) { this.post?.dispose(); this.post = null; }
+    else if (!have || have.samples !== want.samples || have.bloomScale !== want.bloomScale) {
+      this.post?.dispose();
+      this.post = new Post(this.renderer, this.scene, new THREE.PerspectiveCamera(), want);
+    }
+    this.fpsSettle = 3;
+    this.slowWindows = 0;
+    this.resize();
+    this.hud.setGfx(this.gfxPref === 'auto' ? `AUTO · ${tier.toUpperCase()}` : tier.toUpperCase());
+  }
+
+  /** Auto mode: nudge render resolution to hold ~60 fps; drop a tier if even the lowest resolution can't. */
+  private adaptQuality(dtRaw: number) {
+    if (this.gfxPref !== 'auto' || document.hidden || this.selecting) return;
+    if (this.fpsSettle > 0) { this.fpsSettle -= dtRaw; this.fpsT = 0; this.fpsN = 0; return; }
+    this.fpsT += dtRaw;
+    this.fpsN++;
+    if (this.fpsT < 2) return;
+    const fps = this.fpsN / this.fpsT;
+    this.fpsT = 0;
+    this.fpsN = 0;
+    const spec = TIERS[this.tier];
+    if (fps < 45 && this.ratio > spec.minRatio + 0.01) {
+      this.ratio = Math.max(spec.minRatio, this.ratio - (fps < 30 ? 0.2 : 0.1));
+      this.resize();
+    } else if (fps > 57 && this.ratio < spec.maxRatio - 0.01) {
+      this.ratio = Math.min(spec.maxRatio, this.ratio + 0.05);
+      this.resize();
+    } else if (fps < 30 && this.tier !== 'low') {
+      if (++this.slowWindows >= 2) { this.autoTier = lowerTier(this.tier); this.applyTier(this.autoTier); }
+      return;
+    }
+    this.slowWindows = 0;
+  }
+
+  get player(): Car { return this.locals[0]?.car ?? this.cars[0]; }
+  get myId() { return this.session?.open ? this.session.id : 0; }
+  get isLeader() { return this.session ? this.session.isLeader : true; }
+  get multiDisplay() { return !!this.session?.open && this.session.displays.filter((d) => d.online).length > 1; }
+
+  private unlockAudio() {
+    this.sfx.unlock();
+    this.hud.soundHint(false);
   }
 
   // -------------------------------------------------------------------------
   // Setup
   // -------------------------------------------------------------------------
 
+  /** Pickups. Placement is seeded so every screen in a session has them in the same spots. */
   private buildPickups() {
-    const t = this.world.track;
+    const t = this.world.track, rng = mulberry32(99);
     const items: { pos: THREE.Vector3; respawn: number; spin: number }[] = [];
     const place = (i: number, lat: number) => {
       const p = t.pointAt(i, lat);
       p.y = this.world.height(p.x, p.z) + 1.3;
-      items.push({ pos: p, respawn: 0, spin: Math.random() * 6 });
+      items.push({ pos: p, respawn: 0, spin: rng() * 6 });
     };
     for (let i = 30, k = 0; i < t.N - 20; i += 34, k++) {
       const hw = t.halfW[i];
@@ -199,7 +327,7 @@ export class Game {
     const metal = new THREE.MeshStandardMaterial({ color: '#9aa0a8', metalness: 1, roughness: 0.3 });
     for (const c of [3.2, 9.8, 17.2, 21.6]) {
       const i = t.cpToSample(c);
-      const p = t.pointAt(i, (Math.random() - 0.5) * t.halfW[i]);
+      const p = t.pointAt(i, (rng() - 0.5) * t.halfW[i]);
       p.y = this.world.height(p.x, p.z) + 1.4;
       const g = waterGroup(glass, core, metal);
       g.position.copy(p);
@@ -211,7 +339,6 @@ export class Game {
   private buildShowroom() {
     const t = this.world.track;
     const i = t.cpToSample(0.75);
-    const yawT = t.yawAt(i);
     const spot = t.pointAt(i, -(t.halfW[i] + 22));
     // sit the pedestal on the highest ground under it so the dunes never poke through
     let hi = -Infinity;
@@ -258,7 +385,7 @@ export class Game {
     th.position.set(spot.x - Math.cos(ca) * 15 + Math.sin(ca) * 11, spot.y - 0.2, spot.z - Math.sin(ca) * 15 - Math.cos(ca) * 11);
     th.rotation.y = -ca + 2.4;
     th.scale.setScalar(1.15);
-    return { root, spot, yaw: yawT, figures, light, pedestal, top: 0.9 };
+    return { root, spot, figures, light, pedestal, top: 0.9 };
   }
 
   /** Render a head-and-shoulders portrait of every hero for the select cards. */
@@ -297,27 +424,445 @@ export class Game {
     this.hud.setPortraits(urls);
   }
 
+
+  // -------------------------------------------------------------------------
+  // Driver select (this screen's first player)
+  // -------------------------------------------------------------------------
+
+  openSelect() {
+    if (this.phase !== 'lobby' && this.phase !== 'results') return;
+    this.selecting = true;
+    this.selPrev = this.selIndex;
+    this.hud.showMenu(false);
+    this.hud.hideResults();
+    this.hud.showHud(false);
+    this.hud.showTouch(false);
+    this.hud.showSelect(true);
+    this.showroom.light.intensity = 45;
+    this.select(this.selIndex, true);
+    this.locals[0]?.cam.snap();
+  }
+
+  /** Leave the showroom. `keep` = lock in the highlighted driver. */
+  closeSelect(keep: boolean) {
+    if (!this.selecting) return;
+    this.selecting = false;
+    if (!keep) this.selIndex = this.selPrev;
+    this.hud.showSelect(false);
+    this.showroom.light.intensity = 0;
+    for (const f of this.showroom.figures) f.root.visible = false;
+    for (const c of this.showCars.values()) c.model.root.visible = false;
+    if (keep) {
+      localStorage.setItem('dunesday-hero', HEROES[this.selIndex].id);
+      this.locals.forEach((lp) => (lp.hero = this.heroFor(lp.slot)));
+      this.announceRoster();
+    }
+    this.locals[0]?.cam.snap();
+    if (this.phase === 'lobby') { this.hud.showMenu(true); this.buildPreview(); }
+    else if (this.phase === 'results') this.showResults(this.resultsFinal);
+    this.refreshDriverChip();
+  }
+
+  private select(i: number, silent = false) {
+    const n = HEROES.length;
+    i = ((i % n) + n) % n;
+    if (i !== this.selIndex && !silent) this.sfx.spice();
+    this.selIndex = i;
+    this.hud.setSelected(i);
+    const sr = this.showroom;
+    for (const c of this.showCars.values()) c.model.root.visible = false;
+    const car = this.showCar(i);
+    car.model.root.visible = true;
+    car.pos.set(sr.spot.x, sr.spot.y + 0.9, sr.spot.z);
+    car.vel.set(0, 0, 0);
+    car.up.set(0, 1, 0);
+    car.grounded = false;
+    sr.figures.forEach((f, k) => (f.root.visible = k === i));
+  }
+
+  /** The car on the showroom pedestal (built the first time each hero is looked at). */
+  private showCar(i: number) {
+    let c = this.showCars.get(i);
+    if (!c) {
+      c = new Car(`show:${i}`, HEROES[i], false, true);
+      c.tag.visible = false;
+      this.scene.add(c.model.root);
+      this.showCars.set(i, c);
+    }
+    return c;
+  }
+
+  private showroomFrame(dt: number) {
+    const sr = this.showroom;
+    const car = this.showCar(this.selIndex);
+    const spin = this.time * 0.35;
+    car.yaw = spin;
+    car.pos.set(sr.spot.x, sr.spot.y + 0.9, sr.spot.z);
+    car.syncModel(dt);
+    car.model.root.position.y = sr.spot.y + 0.9;
+    sr.pedestal.rotation.y = spin;
+    // the hero poses in front of the car, toward the camera
+    const fig = sr.figures[this.selIndex];
+    const a = Math.atan2(this.env.sunDir.z, this.env.sunDir.x) + 0.55;
+    fig.root.position.set(Math.cos(a) * 3.6 + Math.sin(a) * 2.3, sr.top, Math.sin(a) * 3.6 - Math.cos(a) * 2.3);
+  }
+
+  /** Showroom camera: stand on the sun side so the car is front-lit. */
+  private showroomCamera(cam: ChaseCam, dt: number) {
+    const sr = this.showroom;
+    const a = Math.atan2(this.env.sunDir.z, this.env.sunDir.x) + 0.55 + Math.sin(this.time * 0.15) * 0.3;
+    const desired = new THREE.Vector3(sr.spot.x + Math.cos(a) * 14, sr.spot.y + 3.6, sr.spot.z + Math.sin(a) * 14);
+    // aim left of centre so the car + hero sit right of the info panel
+    const wide = innerWidth > innerHeight ? 2.4 : 0.6;
+    const look = new THREE.Vector3(sr.spot.x - Math.sin(a) * wide, sr.spot.y + 2.0, sr.spot.z + Math.cos(a) * wide);
+    const fig = sr.figures[this.selIndex];
+    fig.root.lookAt(new THREE.Vector3(desired.x, fig.root.getWorldPosition(new THREE.Vector3()).y, desired.z));
+    fig.root.rotation.x = 0; fig.root.rotation.z = 0;
+    cam.danger = 0;
+    cam.aim(dt, desired, look, 3, this.world, 38);
+  }
+
+  /** Phone tilt / touch, gamepad and held keys scroll the driver grid. */
+  private selectInput(dt: number) {
+    if (!this.selecting) return;
+    this.selCool -= dt;
+    // a key press already stepped the grid in the keydown handler; don't step again for the held key
+    if (this.time - this.lastKeySel < 0.6) return;
+    const s = this.input.read({ type: 'local' }).steer;
+    if (Math.abs(s) > 0.55 && this.selCool <= 0) {
+      this.select(this.selIndex + Math.sign(s));
+      this.selCool = 0.35;
+    }
+    if (Math.abs(s) < 0.3) this.selCool = Math.min(this.selCool, 0);
+  }
+
+  /** Hero for a player on this screen: the first player's pick, extra phones get different ones. */
+  private heroFor(slot: number) { return (this.selIndex + slot * 3) % HEROES.length; }
+
+  private refreshDriverChip() {
+    const h = HEROES[this.selIndex];
+    this.hud.setDriver(h.name, h.ui.b);
+  }
+
+  // -------------------------------------------------------------------------
+  // Players, roster & session
+  // -------------------------------------------------------------------------
+
+  /** Decide who plays on this screen: one player per attached phone controller, else one local player. */
+  refreshLocalPlayers() {
+    if (this.phase !== 'lobby' && this.phase !== 'results') { this.rebindPads(); return; } // keep players fixed mid-race
+    const pads = this.session?.open ? this.session.padsOf(this.session.id).slice(0, MAX_LOCAL) : [];
+    const want: { source: InputSource; name: string }[] = pads.length
+      ? pads.map((p, k) => ({ source: { type: 'pad', id: p.id } as InputSource, name: p.name || `Phone ${k + 1}` }))
+      : [{ source: { type: 'local' }, name: this.localName() }];
+    const same = want.length === this.locals.length && want.every((w, i) => {
+      const l = this.locals[i];
+      return l.name === w.name && JSON.stringify(l.source) === JSON.stringify(w.source);
+    });
+    if (same) return;
+    this.locals.length = 0;
+    want.forEach((w, slot) => this.locals.push({
+      slot, source: w.source, name: w.name, hero: this.heroFor(slot), lastSection: -2, car: null, cam: new ChaseCam(), vp: { x: 0, y: 0, w: 1, h: 1 },
+      hunted: false, breachDist: 999, wasHit: false, boostToast: false, wrongWayT: 0, edgeWarned: false,
+    }));
+    this.layoutViewports();
+    this.announceRoster();
+    this.buildPreview();
+  }
+
+  /**
+   * Mid-race: if a player's phone dropped and a phone (re)appears on this screen, hand that car to it.
+   * Returns pad ids attached here that have no car (they wait for the next race).
+   */
+  rebindPads(): number[] {
+    if (!this.session?.open) return [];
+    const online = this.session.padsOf(this.session.id).map((p) => p.id);
+    const assigned = new Set(this.locals.flatMap((l) => (l.source.type === 'pad' ? [l.source.id] : [])));
+    const free = online.filter((id) => !assigned.has(id));
+    for (const lp of this.locals) {
+      if (!free.length) break;
+      if (lp.source.type !== 'pad') continue;
+      if (online.includes(lp.source.id) && this.input.padActive(lp.source.id)) continue;
+      const id = free.shift()!;
+      lp.source = { type: 'pad', id };
+      this.onPadBound(lp, id);
+    }
+    // a screen with no phones yet (keyboard player) can be taken over by the first phone that arrives
+    if (free.length && this.locals.length === 1 && this.locals[0].source.type === 'local' && !this.isTouch) {
+      const id = free.shift()!;
+      this.locals[0].source = { type: 'pad', id };
+      this.onPadBound(this.locals[0], id);
+    }
+    return free;
+  }
+  onPadBound: (lp: LocalPlayer, padId: number) => void = () => {};
+
+  localName() {
+    const saved = localStorage.getItem('dunesday-name');
+    if (saved) return saved;
+    return this.isTouch ? 'Phone' : 'Player';
+  }
+
+  setName(name: string) {
+    localStorage.setItem('dunesday-name', name.slice(0, 16));
+    if (this.locals.length === 1 && this.locals[0].source.type === 'local') this.locals[0].name = name.slice(0, 16);
+    this.announceRoster();
+    this.onLobbyChange();
+  }
+
+  private myRoster(): RosterEntry[] {
+    return this.locals.map((l) => ({ slot: l.slot, name: l.name, hero: l.hero, device: l.source.type === 'pad' ? 'phone pad' : this.isTouch ? 'phone' : 'screen' }));
+  }
+
+  announceRoster() {
+    this.rosters.set(this.myId, this.myRoster());
+    this.netSend({ t: 'roster', players: this.myRoster() });
+    this.onLobbyChange();
+  }
+
+  /** Everyone in the session who will race (for the lobby list and the grid). */
+  lobbyPlayers(): (LobbyPlayer & { owner: number; slot: number; heroIdx: number })[] {
+    const out: (LobbyPlayer & { owner: number; slot: number; heroIdx: number })[] = [];
+    const displays = this.session?.open ? this.session.displays.filter((d) => d.online).map((d) => d.id) : [this.myId];
+    if (!displays.includes(this.myId)) displays.unshift(this.myId);
+    displays.sort((a, b) => a - b);
+    for (const id of displays) {
+      const list = id === this.myId ? this.myRoster() : this.rosters.get(id) ?? [];
+      for (const e of list) {
+        const h = HEROES[e.hero] ?? HEROES[0];
+        out.push({ name: e.name, color: h.ui.a, hero: h.name, device: e.device, mine: id === this.myId, host: id === (this.session?.leader ?? this.myId), owner: id, slot: e.slot, heroIdx: HEROES.indexOf(h) });
+      }
+    }
+    return out;
+  }
+
+  /** Session events from main.ts */
+  onSessionMembers() {
+    if (!this.session) return;
+    this.worm.authority = this.isLeader;
+    // forget rosters of displays that left
+    const ids = new Set(this.session.members.map((m) => m.id));
+    for (const k of [...this.rosters.keys()]) if (k !== this.myId && !ids.has(k)) this.rosters.delete(k);
+    // if we just became leader mid-race, take over the AI
+    for (const car of this.cars) {
+      if (!car.human && this.ai.has(car)) car.local = this.isLeader;
+    }
+    this.refreshLocalPlayers();
+    this.announceRoster();
+    if (this.isLeader && this.phase !== 'lobby') this.netSend({ t: 'phase', phase: this.phase });
+  }
+
+  onSessionMessage(from: number, m: any) {
+    switch (m?.t) {
+      case 'roster':
+        this.rosters.set(from, m.players);
+        this.onLobbyChange();
+        break;
+      case 'start':
+        if (from === this.session?.leader) this.applyStart(m.spec);
+        break;
+      case 'cs':
+        for (const a of m.c) {
+          const { id, s } = Car.parseSnapshot(a);
+          const car = this.carById.get(id);
+          if (car && !car.local) car.net = s;
+        }
+        break;
+      case 'worm':
+        if (!this.isLeader) this.worm.apply(m.ev as WormEvent, (id) => this.carById.get(id));
+        if (m.ev.e === 'hunt') {
+          const car = this.carById.get(m.ev.id);
+          if (car?.local) car.heat = 45;
+          this.markHunted(car);
+        }
+        break;
+      case 'ko': {
+        const car = this.carById.get(m.id);
+        if (car) this.onKnockout(car, (m.by && this.carById.get(m.by)) || null, m.cause === 'worm' ? 'worm' : 'ram');
+        break;
+      }
+      case 'end':
+        if (from === this.session?.leader) this.applyEnd();
+        break;
+      case 'req-start':
+        if (this.isLeader) this.startRace();
+        break;
+      case 'phase':
+        // the leader said GO: don't keep counting on a slower screen
+        if (m.phase === 'race' && this.phase === 'countdown' && from === this.session?.leader) this.countT = Math.min(this.countT, 0.6);
+        if (m.phase === 'race' && this.phase === 'lobby') this.hud.toast('Race in progress — you\'ll join the next one', 'info');
+        break;
+    }
+  }
+
+  private netSend(m: unknown) {
+    if (this.session?.open) this.session.send(m, 'displays');
+  }
+
+  // -------------------------------------------------------------------------
+  // Race setup
+  // -------------------------------------------------------------------------
+
+  private composeSpec(): RaceSpec {
+    const humans = this.lobbyPlayers();
+    const cars: RaceSpecCar[] = [];
+    const aiCount = Math.max(0, MIN_FIELD - humans.length);
+    // AI drive the heroes nobody picked (shuffled), and start at the front: overtaking is the fun part
+    const taken = new Set(humans.map((h) => h.heroIdx));
+    const free = HEROES.map((_, i) => i).filter((i) => !taken.has(i)).sort(() => Math.random() - 0.5);
+    for (let k = 0; k < aiCount; k++) {
+      const hero = free.length ? free[k % free.length] : Math.floor(Math.random() * HEROES.length);
+      cars.push({ id: `ai:${k}`, owner: this.myId, slot: k, name: HEROES[hero].name, ai: true, hero });
+    }
+    for (const h of humans) cars.push({ id: `${h.owner}:${h.slot}`, owner: h.owner, slot: h.slot, name: h.name, ai: false, hero: h.heroIdx });
+    return { laps: LAPS, cars, seed: Math.floor(Math.random() * 1e9) };
+  }
+
+  /** Cars on the grid for the lobby backdrop (not networked). */
+  private buildPreview() {
+    if (this.phase !== 'lobby') return;
+    this.applySpec(this.composeSpec());
+    // attract mode: everyone races around (driven by AI, local to this screen only) while the camera cuts between shots
+    const rng = mulberry32(7);
+    for (const c of this.cars) {
+      c.local = true;
+      c.miniBoost = 0.6;
+      if (!this.ai.has(c)) this.ai.set(c, { lane: (rng() - 0.5) * 8, phase: rng() * 10, skill: 0.9 + rng() * 0.08, boostT: 0, padLover: rng() < 0.6 });
+    }
+    this.shot = null;
+  }
+
+  private applySpec(spec: RaceSpec) {
+    this.spec = spec;
+    for (const c of this.cars) {
+      this.scene.remove(c.model.root);
+      c.model.root.traverse((o) => { if ((o as THREE.Mesh).isMesh) (o as THREE.Mesh).geometry.dispose(); });
+      c.tag.material.map?.dispose();
+      c.tag.material.dispose();
+    }
+    this.cars = [];
+    this.carById.clear();
+    this.ai.clear();
+    this.startProgress.clear();
+    const rng = mulberry32(spec.seed);
+    for (const sc of spec.cars) {
+      const local = sc.ai ? this.isLeader : sc.owner === this.myId;
+      const car = new Car(sc.id, HEROES[sc.hero] ?? HEROES[0], !sc.ai, local, sc.name);
+      this.cars.push(car);
+      this.carById.set(car.id, car);
+      this.scene.add(car.model.root);
+      if (sc.ai) this.ai.set(car, { lane: (rng() - 0.5) * 8, phase: rng() * 10, skill: 0.86 + rng() * 0.11, boostT: 0, padLover: rng() < 0.6 });
+    }
+    for (const lp of this.locals) {
+      lp.car = this.carById.get(`${this.myId}:${lp.slot}`) ?? null;
+      lp.cam.snap();
+      lp.hunted = false; lp.wasHit = false; lp.breachDist = 999; lp.wrongWayT = 0; lp.edgeWarned = false;
+    }
+    this.gridCars();
+    this.layoutViewports();
+    const mine = new Set(this.locals.map((l) => l.car));
+    this.hud.setRacers(this.cars.map((c) => ({ name: c.style.name, color: c.hero.ui.b, player: mine.has(c) })));
+  }
+
+  private gridCars() {
+    const t = this.world.track;
+    this.cars.forEach((car, slot) => {
+      const row = Math.floor(slot / 2), col = slot % 2;
+      const i = t.wrap(-6 - row * 7);
+      const p = t.pointAt(i, col ? 4.5 : -4.5);
+      car.place(p, t.yawAt(i), this.world);
+      car.lap = 0;
+      car.idx = i;
+      car.lastGoodIdx = i;
+      car.sector = Math.floor((i / t.N) * SECTORS);
+      car.nextSector = 0;
+      car.progress = i / t.N;
+      car.finished = false;
+      car.finishTime = 0;
+      car.spice = 35;
+      car.water = MAX_WATER;
+      car.heat = 0;
+      car.score = 0;
+      car.miniBoost = 0;
+      car.dehydrated = 0;
+      car.wormImmune = 0;
+      car.resetCooldown = 0;
+      car.stuckT = 0;
+      car.edgeT = 0;
+      car.offTrackTime = 0;
+      car.net = null;
+      this.lastRear.delete(car);
+      this.startProgress.set(car, car.progress - car.lap);
+    });
+    for (const it of this.spice.items) it.respawn = 0;
+    for (const w of this.waters) { w.respawn = 0; w.mesh.visible = true; }
+    this.padCool.clear();
+    this.geyserHit.clear();
+    this.tracks.clear();
+  }
+
   // -------------------------------------------------------------------------
   // Flow
   // -------------------------------------------------------------------------
 
-  action(a: Action) {
+  action(a: Action, src: InputSource) {
     if (a === 'start') {
-      if (this.phase === 'menu') this.enterSelect();
-      else if (this.phase === 'select') this.startRace(this.selIndex);
-      else if (this.phase === 'results') this.startRace(this.selIndex);
-      else if (this.paused) { this.paused = false; this.hud.countdown(''); }
+      if (this.paused) { this.paused = false; this.hud.countdown(''); return; }
+      if (this.session?.joining) { this.hud.toast('Joining the session…', 'info'); return; }
+      if (this.phase === 'lobby' || (this.phase === 'results' && this.resultsFinal)) {
+        if (this.isLeader) this.startRace();
+        else this.session?.send({ t: 'req-start' }, this.session.leader ?? 'displays');
+      }
     } else if (a === 'reset' && this.phase === 'race') {
-      this.respawn(this.player);
-    } else if (a === 'pause') {
-      if (this.phase === 'race' || this.phase === 'countdown') {
-        this.paused = !this.paused;
-        this.hud.countdown(this.paused ? 'PAUSED' : '');
-      } else if (this.phase === 'select') this.enterMenu();
+      const lp = this.locals.find((l) => JSON.stringify(l.source) === JSON.stringify(src)) ?? (src.type === 'local' ? this.locals[0] : undefined);
+      if (lp?.car) this.tryReset(lp.car, lp);
+    } else if (a === 'pause' && (this.phase === 'race' || this.phase === 'countdown')) {
+      if (this.multiDisplay) { this.hud.toast('Can\'t pause a session race', 'info'); return; }
+      this.paused = !this.paused;
+      this.hud.countdown(this.paused ? 'PAUSED' : '');
     }
   }
 
-  private mobileFullscreen() {
+  startRace() {
+    if (!this.isLeader || this.session?.joining) return;
+    const spec = this.composeSpec();
+    this.netSend({ t: 'start', spec });
+    this.applyStart(spec);
+  }
+
+  private applyStart(spec: RaceSpec) {
+    if (this.selecting) this.closeSelect(true); // the host started: race with whoever is highlighted
+    this.phase = 'lobby'; // allow re-layout
+    this.refreshLocalPlayers();
+    this.applySpec(spec);
+    this.worm.forceIdle();
+    this.worm.cooldown = 12;
+    this.worm.authority = this.isLeader;
+    this.hud.showMenu(false);
+    this.hud.hideResults();
+    this.hud.showHud(true);
+    this.raceTime = 0;
+    this.countT = 4.2;
+    for (const l of this.decor.startLights) l.emissiveIntensity = 0;
+    for (const lp of this.locals) lp.lastSection = -2;
+    this.wormHunger = 22 + Math.random() * 10;
+    this.lastCount = -1;
+    this.firstHumanFinish = -1;
+    this.resultsShown = false;
+    this.resultsFinal = false;
+    this.paused = false;
+    this.setPhase('countdown');
+    if (!this.isTouch && (!this.sfx.ctx || this.sfx.ctx.state !== 'running')) this.hud.soundHint(true);
+  }
+
+  private setPhase(p: Phase) {
+    this.phase = p;
+    this.onPhase(p);
+    if (this.isLeader) this.netSend({ t: 'phase', phase: p });
+  }
+
+  /** On phones playing directly, go fullscreen + landscape when the race starts (needs a tap). */
+  mobileFullscreen() {
     if (!this.isTouch) return;
     const el = document.documentElement;
     if (el.requestFullscreen && !document.fullscreenElement) {
@@ -327,148 +872,123 @@ export class Game {
     }
   }
 
-  private setPhase(p: Phase) { this.phase = p; this.onPhase(p); }
-
-  /** Attract mode: eight heroes racing while the camera cuts between cinematic shots. */
-  private enterMenu() {
-    this.hud.showSelect(false);
-    this.hud.hideResults();
-    this.hud.showHud(false);
-    this.hud.showMenu(true);
-    this.showroom.light.intensity = 0;
-    for (const f of this.showroom.figures) f.root.visible = false;
-    const pool = [...this.garage].sort(() => Math.random() - 0.5).slice(0, RACERS);
-    this.lineup(pool[0], pool.slice(1), false);
-    this.gridCars();
-    for (const c of this.cars) c.miniBoost = 0.6;
-    this.shot = null;
-    this.setPhase('menu');
-  }
-
-  private enterSelect() {
-    this.hud.showMenu(false);
+  backToLobby() {
+    this.phase = 'lobby';
+    this.onPhase('lobby');
     this.hud.hideResults();
     this.hud.showHud(false);
     this.hud.showTouch(false);
-    this.hud.showSelect(true);
-    for (const c of this.garage) c.model.root.visible = false;
-    this.showroom.light.intensity = 45;
-    this.select(this.selIndex, true);
-    this.setPhase('select');
+    this.hud.showMenu(true);
+    this.hud.clearEffects();
+    this.refreshLocalPlayers();
+    this.buildPreview();
+    this.refreshDriverChip();
   }
 
-  private select(i: number, silent = false) {
-    const n = HEROES.length;
-    i = ((i % n) + n) % n;
-    if (i !== this.selIndex && !silent) this.sfx.spice();
-    this.selIndex = i;
-    this.hud.setSelected(i);
-    // car on the pedestal, hero striking a pose in front of it
-    const sr = this.showroom;
-    for (const c of this.garage) c.model.root.visible = false;
-    const car = this.garage[i];
-    car.model.root.visible = true;
-    car.pos.set(sr.spot.x, sr.spot.y + 0.9, sr.spot.z);
-    car.vel.set(0, 0, 0);
-    car.up.set(0, 1, 0);
-    car.grounded = false;
-    sr.figures.forEach((f, k) => (f.root.visible = k === i));
+  // -------------------------------------------------------------------------
+  // Results
+  // -------------------------------------------------------------------------
+
+  private resultsShown = false;
+  resultsFinal = false;
+
+  /** Cars in finishing order (unfinished ones by projected time). */
+  private finalOrder() { return this.rankRows(true).map((r) => r.c); }
+
+  private rankRows(final: boolean) {
+    const est = (c: Car) => {
+      if (c.finished) return c.finishTime;
+      const start = this.startProgress.get(c) ?? 0;
+      const done = c.progress - start;
+      const total = LAPS + 1 - start;
+      if (done <= 0.05 || this.raceTime <= 0) return null;
+      return (this.raceTime / done) * total;
+    };
+    const rows = this.cars.map((c) => ({ c, t: est(c) }));
+    rows.sort((a, b) => {
+      if (a.c.finished !== b.c.finished) return a.c.finished ? -1 : 1;
+      if (a.c.finished) return a.c.finishTime - b.c.finishTime;
+      if (final) return (a.t ?? 1e9) - (b.t ?? 1e9);
+      return b.c.progress - a.c.progress;
+    });
+    return rows;
   }
 
-  private lineup(player: Car, rivals: Car[], human: boolean) {
-    for (const c of this.garage) { c.model.root.visible = false; c.isPlayer = false; }
-    this.player = player;
-    player.isPlayer = human;
-    this.cars = [player, ...rivals];
-    this.ai.clear();
-    for (const c of this.cars) {
-      c.model.root.visible = true;
-      if (c !== player || !human) this.ai.set(c, { lane: 0, phase: Math.random() * 10, skill: 1, boostT: 0, stuckT: 0, padLover: Math.random() < 0.6 });
+  private standings(final: boolean): Standing[] {
+    const rows = this.rankRows(final);
+    const mine = new Set(this.locals.map((l) => l.car));
+    return rows.map(({ c, t }) => ({
+      name: c.style.name, color: c.hero.ui.b,
+      time: c.finished ? c.finishTime : final ? t : null,
+      estimate: !c.finished && final && t !== null,
+      mine: mine.has(c), score: mine.has(c) ? c.score : null,
+      racing: !c.finished && !final,
+    }));
+  }
+
+  private showResults(final: boolean) {
+    this.resultsShown = true;
+    this.hud.showTouch(false);
+    this.hud.showResults(this.standings(final), final, this.hud.portrait(this.locals[0]?.hero ?? -1));
+    this.hud.setLobby(this.lobbyPlayers(), this.isLeader, !!this.session?.open);
+  }
+
+  /** Leader: is the race over? */
+  private checkRaceEnd() {
+    if (!this.isLeader || this.phase !== 'race') return;
+    const humans = this.cars.filter((c) => c.human && !this.isStale(c));
+    const allHumansDone = humans.length > 0 && humans.every((c) => c.finished);
+    const allDone = this.cars.every((c) => c.finished || this.isStale(c));
+    const grace = this.firstHumanFinish >= 0 && this.raceTime - this.firstHumanFinish > FINISH_GRACE;
+    if (allDone || (allHumansDone && this.cars.filter((c) => !c.human).every((c) => c.finished || c.progress > LAPS + 0.6)) || grace || (allHumansDone && this.raceTime - this.firstHumanFinish > 8)) {
+      this.netSend({ t: 'end' });
+      this.applyEnd();
     }
   }
 
-  private startRace(heroIdx: number) {
-    this.selIndex = heroIdx;
-    const player = this.garage[heroIdx];
-    const rivals = this.garage.filter((c) => c !== player).sort(() => Math.random() - 0.5).slice(0, RACERS - 1);
-    this.lineup(player, rivals, true);
-    this.showroom.light.intensity = 0;
-    for (const f of this.showroom.figures) f.root.visible = false;
-    this.hud.showSelect(false);
-    this.hud.showMenu(false);
-    this.hud.hideResults();
-    this.hud.showHud(true);
-    this.hud.setRacers(this.cars.map((c) => ({ name: c.hero.name, color: c.hero.ui.b, player: c === player })));
-    this.gridCars();
-    this.raceTime = 0;
-    this.countT = 4.2;
-    this.lastCount = -1;
-    this.lastSection = -2;
-    this.worm.cooldown = 12;
-    this.huntedPlayer = false;
-    this.camInit = false;
-    for (const l of this.decor.startLights) l.emissiveIntensity = 0;
-    this.setPhase('countdown');
+  private applyEnd() {
+    if (this.phase === 'results' && this.resultsFinal) return;
+    // award finishing points to my players using final standings
+    const order = this.finalOrder();
+    for (const lp of this.locals) {
+      if (!lp.car) continue;
+      lp.car.score += [1000, 800, 650, 500, 400, 300, 200, 100][order.indexOf(lp.car)] ?? 0;
+    }
+    this.resultsFinal = true;
+    this.phase = 'results';
+    this.onPhase('results');
+    if (this.isLeader) this.netSend({ t: 'phase', phase: 'results' });
+    this.hud.showHud(false);
+    this.hud.clearEffects();
+    this.showResults(true);
   }
 
-  private gridCars() {
-    const t = this.world.track;
-    // the player starts at the back — overtaking is the fun part
-    const order = [...this.cars.slice(1), this.cars[0]];
-    order.forEach((car, slot) => {
-      const row = Math.floor(slot / 2), col = slot % 2;
-      const i = t.wrap(-5 - row * 7);
-      const p = t.pointAt(i, col ? 4.5 : -4.5);
-      car.place(p, t.yawAt(i), this.world);
-      car.lap = 0;
-      car.idx = i;
-      car.lastGoodIdx = i;
-      car.progress = i / t.N - 1;
-      car.finished = false;
-      car.finishTime = 0;
-      car.spice = 35;
-      car.water = MAX_WATER;
-      car.heat = 0;
-      car.score = 0;
-      car.miniBoost = 0;
-      car.dehydrated = 0;
-      this.lastRear.delete(car);
-      const a = this.ai.get(car);
-      if (a) {
-        a.skill = 0.9 + Math.random() * 0.1;
-        a.lane = (Math.random() - 0.5) * 8;
-        a.stuckT = 0;
-      }
-    });
-    this.finishOrder = [];
-    for (const s of this.spice.items) s.respawn = 0;
-    for (const w of this.waters) { w.respawn = 0; w.mesh.visible = true; }
-    this.tracks.clear();
+  private isStale(c: Car) {
+    return !c.local && (!c.net || performance.now() - c.net.at > 5000);
   }
-
-  private finishRace() {
-    this.setPhase('results');
-    this.hud.showTouch(false);
-    const order = [...this.finishOrder, ...this.cars.filter((c) => !c.finished).sort((a, b) => b.progress - a.progress)];
-    const place = order.indexOf(this.player);
-    this.player.score += [1000, 800, 650, 500, 400, 300, 200, 100][place] ?? 0;
-    const list: Standing[] = order.map((c) => ({
-      name: c.hero.name, color: c.hero.ui.b, time: c.finished ? c.finishTime : null, isPlayer: c === this.player, score: c.score,
-    }));
-    setTimeout(() => {
-      this.hud.showHud(false);
-      this.hud.showResults(list, this.portraitOf(this.player));
-    }, 1800);
-  }
-
-  private portraitOf(c: Car) { return this.hud.portrait(HEROES.indexOf(c.hero)); }
 
   respawn(car: Car) {
     const t = this.world.track;
     const i = t.wrap(car.lastGoodIdx - 4);
     car.place(t.pointAt(i, 0), t.yawAt(i), this.world);
     car.idx = i;
+    car.wormImmune = 4;
+    car.offTrackTime = 0;
+    car.edgeT = 0;
+    car.stuckT = 0;
     this.lastRear.delete(car);
+    if (this.worm.target === car && this.worm.state === 'stalk' && this.isLeader) {
+      // the worm loses the scent of a respawned car
+      this.worm.apply({ e: 'giveup' }, () => undefined);
+      this.netSend({ t: 'worm', ev: { e: 'giveup' } });
+    }
+  }
+
+  private tryReset(car: Car, lp?: LocalPlayer) {
+    if (car.resetCooldown > 0 || car.finished) return;
+    car.resetCooldown = 3;
+    this.respawn(car);
+    if (lp) this.toast(lp, 'RESET', 'info');
   }
 
   // -------------------------------------------------------------------------
@@ -477,83 +997,121 @@ export class Game {
 
   private stepSim(dt: number) {
     const racing = this.phase === 'race';
-    const menu = this.phase === 'menu';
-    const idle = { steer: 0, throttle: 0, brake: 1, drift: false, boost: false };
-    if (this.phase === 'select') return;
-    const pi = this.input.read();
-    for (const car of this.cars) {
-      const ai = this.ai.get(car);
-      if (ai) car.input = (racing || menu) && !car.finished ? this.aiDrive(car, ai, dt) : idle;
+    const lobby = this.phase === 'lobby';
+    for (const lp of this.locals) {
+      if (!lp.car) continue;
+      let inp = this.input.read(lp.source);
+      // first player can always fall back to the keyboard/gamepad (handy for testing)
+      if (lp.slot === 0 && lp.source.type === 'pad' && !this.input.padActive(lp.source.id)) inp = this.input.read({ type: 'local' });
+      if (!racing || lp.car.finished && this.phase !== 'results') inp = racing ? inp : HOLD;
+      if (lobby) continue; // attract mode: the AI drives everyone
+      if (this.autopilot && racing) inp = this.aiDrive(lp.car, { lane: 0, phase: 0, skill: 0.95, boostT: 0 }, dt);
+      if (lp.car.finished || this.phase === 'results') inp = this.aiDrive(lp.car, { lane: 0, phase: 0, skill: 0.85, boostT: 0 }, dt); // cruise after the flag
+      lp.car.input = inp;
     }
-    if (this.player.isPlayer) {
-      this.player.input = racing ? pi : idle;
-      if (this.player.finished || (this.autopilot && racing)) this.player.input = this.aiDrive(this.player, { lane: 0, phase: 0, skill: 0.9, boostT: 0, stuckT: 0, padLover: true }, dt);
-    }
+    for (const [car, ai] of this.ai) if (car.local) car.input = racing || lobby || this.phase === 'results' ? this.aiDrive(car, ai, dt) : HOLD;
+
+    for (const car of this.cars) if (car.local && car.koT > 0) car.input = emptyInput(); // knocked out: no control
 
     for (const car of this.cars) {
+      if (!car.local) continue;
+      this.tickKnockout(car, dt, racing);
       const prevBoost = car.boosting;
       car.step(dt, this.world);
-      if (car.isPlayer && car.boosting && !prevBoost && racing) this.sfx.boost();
-      this.trackProgress(car);
-      if (racing || menu) this.resources(car, dt, racing);
+      car.resetCooldown = Math.max(0, car.resetCooldown - dt);
+      car.wormImmune = Math.max(0, car.wormImmune - dt);
+      const lp = this.lpOf(car);
+      if (lp && car.boosting && !prevBoost && racing) {
+        if (lp.slot === 0) this.sfx.boost();
+        this.haptic(car, 80, 0.45); // kick as the boost lights
+      }
+      this.trackProgress(car, dt);
+      if (racing || lobby) this.resources(car, dt, racing);
     }
+    for (const car of this.cars) if (!car.local) car.applyNet(dt, this.world);
     this.collide();
     this.pads(dt);
-    this.geysers(dt);
-    this.worm.update(dt, this.cars);
+    this.geysers();
+    this.worm.update(dt, this.cars.filter((c) => c.local));
     this.colossus.update(dt, []);
-    if (this.huntedPlayer && this.worm.state === 'idle') {
-      if (this.nearMissArmed && racing) {
-        this.player.score += 200;
-        this.hud.toast('NEAR MISS +200', 'good');
-      }
-      this.huntedPlayer = false;
-    }
+    this.colossusDirector(dt);
     if (racing) {
       this.raceTime += dt;
       this.pickupCheck();
       this.wormDirector(dt);
+      this.checkRaceEnd();
       this.sectionBanner();
-    } else if (menu) {
-      this.wormDirector(dt);
+    } else if (this.phase === 'lobby' || this.phase === 'results') {
+      if (this.isLeader) this.wormDirector(dt);
+      if (this.phase === 'results') this.raceTime += dt;
     }
-    this.colossusDirector(dt);
   }
 
-  private trackProgress(car: Car) {
+  private lpOf(car: Car) { return this.locals.find((l) => l.car === car); }
+
+  private toast(lp: LocalPlayer, text: string, kind: 'good' | 'bad' | 'info') {
+    this.hud.toast(text, kind, this.locals.indexOf(lp));
+  }
+
+  private haptic(car: Car, ms: number | number[], power = 0.5) {
+    const lp = this.lpOf(car);
+    if (lp) this.onHaptic(lp, ms, power);
+  }
+
+  private trackProgress(car: Car, dt: number) {
     const t = this.world.track;
     const n = t.nearest(car.pos.x, car.pos.z, 45);
-    if (n.i < 0) { car.offTrackTime += STEP; return; }
+    if (n.i < 0) { car.offTrackTime += dt; return; }
     let d = n.i - car.idx;
     if (d < -t.N / 2) d += t.N;
     else if (d > t.N / 2) d -= t.N;
-    if (Math.abs(d) > t.N / 5) return; // ignore teleports / shortcuts across the map
-    const before = car.idx;
+    if (Math.abs(d) > t.N / 5) { car.offTrackTime += dt; return; } // ignore jumps across the map
     car.idx = n.i;
-    if (d > 0 && before > t.N * 0.8 && n.i < t.N * 0.2) this.crossLine(car);
-    else if (d < 0 && before < t.N * 0.2 && n.i > t.N * 0.8) car.lap--;
+    // checkpoint sectors: count a lap only after passing the sectors in order (one may be skipped)
+    const sec = Math.floor((n.i / t.N) * SECTORS);
+    if (sec !== car.sector) {
+      car.sector = sec;
+      const k = car.nextSector;
+      const steps = (sec - k + SECTORS) % SECTORS;
+      if (steps <= 1) {
+        const crossed = k === 0 || k + steps >= SECTORS;
+        car.nextSector = (sec + 1) % SECTORS;
+        if (crossed) this.crossLine(car);
+      }
+    }
     if (n.dist < t.halfW[n.i] + 8) car.lastGoodIdx = n.i;
-    car.offTrackTime = n.dist > t.halfW[n.i] + 25 ? car.offTrackTime + STEP : 0;
+    car.offTrackTime = n.dist > t.halfW[n.i] + 30 ? car.offTrackTime + dt : 0;
     car.progress = car.lap + car.idx / t.N;
+
+    // wrong-way warning for my players
+    const lp = this.lpOf(car);
+    if (lp && this.phase === 'race' && car.speed > 8) {
+      const tg = t.tan[n.i];
+      const along = (car.vel.x * tg.x + car.vel.z * tg.z) / car.speed;
+      lp.wrongWayT = along < -0.5 ? lp.wrongWayT + dt : 0;
+      if (lp.wrongWayT > 1.5) { this.toast(lp, 'WRONG WAY', 'bad'); lp.wrongWayT = -2; }
+    }
   }
 
   private crossLine(car: Car) {
     car.lap++;
     if (this.phase !== 'race') return;
+    const lp = this.lpOf(car);
     if (car.lap > LAPS && !car.finished) {
       car.finished = true;
       car.finishTime = this.raceTime;
-      this.finishOrder.push(car);
-      if (car === this.player) {
-        const pos = this.finishOrder.length;
-        this.hud.countdown(pos === 1 ? 'VICTORY!' : `${pos}${pos === 2 ? 'ND' : pos === 3 ? 'RD' : 'TH'}`);
+      if (car.human && this.firstHumanFinish < 0) this.firstHumanFinish = this.raceTime;
+      if (lp) {
+        const place = this.cars.filter((c) => c.finished).length;
+        this.toast(lp, place === 1 ? 'VICTORY' : `FINISHED ${place}${place === 2 ? 'ND' : place === 3 ? 'RD' : 'TH'}`, 'good');
+        if (this.locals.length === 1) this.hud.countdown(place === 1 ? 'VICTORY' : `${place}${place === 2 ? 'ND' : place === 3 ? 'RD' : 'TH'}`);
         this.sfx.lap();
-        this.onHaptic([80, 60, 80]);
-        this.flash = 0.6;
-        this.finishRace();
+        this.haptic(car, [80, 60, 80], 0.6);
+        // when all of this screen's players are done, show live results while others finish
+        if (this.locals.every((l) => !l.car || l.car.finished)) setTimeout(() => { if (!this.resultsFinal) this.showResults(false); }, 1800);
       }
-    } else if (car === this.player && car.lap > 1) {
-      this.hud.toast(car.lap === LAPS ? 'FINAL LAP!' : `LAP ${car.lap}`, 'info');
+    } else if (lp && car.lap > 1) {
+      this.toast(lp, car.lap === LAPS ? 'FINAL LAP' : `LAP ${car.lap}`, 'info');
       this.sfx.lap();
     }
   }
@@ -568,28 +1126,45 @@ export class Game {
       if (sp < 0.2) car.heat -= 8 * dt;
     }
     car.heat = Math.max(0, Math.min(100, car.heat));
+
+    const lp = racing ? this.lpOf(car) : undefined;
     if (racing) {
       if (car.surface === 'sand') car.water -= 1.2 * dt;
       if (car.water <= 0 && car.dehydrated <= 0) {
         car.dehydrated = 2.2;
         car.water = 40;
-        if (car === this.player) { this.hud.toast('DEHYDRATED', 'bad'); this.onHaptic(300); }
+        if (lp) { this.toast(lp, 'DEHYDRATED', 'bad'); this.haptic(car, 300, 0.4); }
       }
     }
-    if (car === this.player && car.isPlayer) {
-      if (car.driftBoosted) {
-        car.driftBoosted = false;
-        if (car.miniBoost > 0.9) { this.hud.toast('DRIFT BOOST!', 'good'); car.score += 25; }
-      }
+    // spice recharges slowly once you've stopped boosting for a moment
+    car.boostIdle = car.input.boost ? 0 : car.boostIdle + dt;
+    if (racing && car.boostIdle > SPICE_REGEN_DELAY && car.spice < MAX_SPICE && car.koT <= 0) car.spice = Math.min(MAX_SPICE, car.spice + SPICE_REGEN * dt);
+    if (car.driftBoosted) {
+      car.driftBoosted = false;
+      if (lp && car.miniBoost > 0.9) { this.toast(lp, 'DRIFT BOOST!', 'good'); car.score += 25; }
     }
-    const ai = this.ai.get(car);
-    if (ai) {
-      ai.stuckT = car.speed < 3 ? ai.stuckT + dt : 0;
-      if (ai.stuckT > 3 || car.offTrackTime > 4) { this.respawn(car); ai.stuckT = 0; car.offTrackTime = 0; }
+
+    // World edge: warn, then bring them back
+    const edge = Math.max(Math.abs(car.pos.x), Math.abs(car.pos.z));
+    if (edge > 430) {
+      car.edgeT += dt;
+      if (lp && !lp.edgeWarned) { this.toast(lp, 'TURN BACK', 'bad'); lp.edgeWarned = true; }
+      // gentle push back towards the middle
+      car.vel.x -= Math.sign(car.pos.x) * (Math.abs(car.pos.x) > 430 ? 14 : 0) * dt;
+      car.vel.z -= Math.sign(car.pos.z) * (Math.abs(car.pos.z) > 430 ? 14 : 0) * dt;
+    } else { car.edgeT = 0; if (lp) lp.edgeWarned = false; }
+
+    // Auto-recover: stuck, lost in the desert, or off the edge
+    const pushing = car.input.throttle > 0.5 || car.input.brake > 0.5;
+    car.stuckT = car.speed < 1.5 && pushing && car.stunned <= 0 && car.dehydrated <= 0 ? car.stuckT + dt : 0;
+    const lost = car.offTrackTime > (car.human ? 8 : 4);
+    if (car.stuckT > (car.human ? 4 : 3) || lost || car.edgeT > 3) {
+      this.respawn(car);
+      if (lp) this.toast(lp, 'RECOVERED', 'info');
     }
   }
 
-  private aiDrive(car: Car, ai: AI, dt: number) {
+  private aiDrive(car: Car, ai: AI, dt: number): CarInput {
     const t = this.world.track;
     ai.phase += dt;
     const hw = t.halfW[car.idx];
@@ -600,8 +1175,18 @@ export class Game {
         if (ahead > 2 && ahead < 45) { lane = pad.lat; break; }
       }
     }
-    if (t.wall[car.idx]) lane = Math.max(-hw + 3, Math.min(hw - 3, lane));
     const look = Math.round((10 + car.speed * 0.55) / 2);
+    // steer around rocks/harvesters in the way
+    const ahead = t.pointAt(car.idx + look, lane);
+    for (const c of this.colliders) {
+      const dx = c.x - ahead.x, dz = c.z - ahead.z;
+      if (dx * dx + dz * dz < (c.r + 4) ** 2) {
+        const n = t.nearest(c.x, c.z, 60);
+        if (n.i >= 0) lane = n.lateral > lane ? n.lateral - c.r - 4 : n.lateral + c.r + 4;
+      }
+    }
+    const lim = t.wall[car.idx] ? hw - 3 : hw - 2;
+    lane = Math.max(-lim, Math.min(lim, lane));
     const target = t.pointAt(car.idx + look, lane);
     const f = car.forward;
     const dx = target.x - car.pos.x, dz = target.z - car.pos.z;
@@ -612,13 +1197,114 @@ export class Game {
     let throttle = 1, brake = 0;
     if (bend > 0.75 && car.speed > 30) { throttle = 0; brake = 0.45; }
     else if (bend > 0.5 && car.speed > 34) throttle = 0.4;
-    const gap = this.player.progress - car.progress;
-    car.topMul = ai.skill * (this.phase === 'race' && this.player.isPlayer ? (gap > 0.08 ? 1.08 : gap < -0.12 ? 0.92 : 1) : 1);
+    // rubber band against the leading human
+    if (!car.human) {
+      const humans = this.cars.filter((c) => c.human);
+      const lead = humans.length ? Math.max(...humans.map((c) => c.progress)) : car.progress;
+      const gap = lead - car.progress;
+      car.topMul = ai.skill * (gap > 0.08 ? 1.08 : gap < -0.12 ? 0.92 : 1);
+    } else car.topMul = 1;
     ai.boostT -= dt;
     if (ai.boostT <= -2 && car.spice > 40 && bend < 0.2 && Math.random() < 0.02) ai.boostT = 1 + Math.random();
-    if (this.worm.target === car && this.worm.state === 'stalk') throttle = 1;
     if (this.worm.target === car && this.worm.state === 'tell' && Math.random() < 0.6) { throttle = 0; brake = 1; }
-    return { steer, throttle, brake, drift: false, boost: ai.boostT > 0 };
+    if (car.human) return { steer, throttle, brake, drift: false, boost: ai.boostT > 0 }; // autopilot / cruise: clean
+    return this.aiJitter(ai, dt, steer, throttle, brake, ai.boostT > 0);
+  }
+
+  /** Make an AI driver imperfect: a wandering hand, slow reactions and the odd mistake. */
+  private aiJitter(ai: AI, dt: number, steer: number, throttle: number, brake: number, boost: boolean): CarInput {
+    const sloppy = Math.max(0.2, 1.1 - ai.skill) * 5; // ~0.65 (best) .. ~1.2 (worst)
+    // 1) wandering steering error, a new target every so often
+    ai.wobT = (ai.wobT ?? 0) - dt;
+    if (ai.wobT <= 0) { ai.wobT = 0.25 + Math.random() * 0.5; ai.wobTarget = (Math.random() * 2 - 1) * 0.22 * sloppy; }
+    ai.wob = (ai.wob ?? 0) + ((ai.wobTarget ?? 0) - (ai.wob ?? 0)) * Math.min(1, 4 * dt);
+    steer += ai.wob;
+    // 2) the odd mistake: run wide, lift off, or brake too early
+    if ((ai.oopsT ?? 0) > 0) ai.oopsT! -= dt;
+    else if (this.phase === 'race' && Math.random() < dt * 0.09 * sloppy) {
+      ai.oopsT = 0.35 + Math.random() * 0.6;
+      ai.oopsKind = Math.floor(Math.random() * 3);
+      ai.oopsDir = Math.random() < 0.5 ? -1 : 1;
+    }
+    if ((ai.oopsT ?? 0) > 0) {
+      if (ai.oopsKind === 0) steer += ai.oopsDir! * 0.7; // runs wide
+      else if (ai.oopsKind === 1) { throttle = 0.2; boost = false; } // lifts
+      else { throttle = 0; brake = 0.6; } // brakes for nothing
+    }
+    // 3) reaction lag: hands follow the intended steering a beat late
+    ai.steerOut = (ai.steerOut ?? 0) + (steer - (ai.steerOut ?? 0)) * Math.min(1, (9 - sloppy * 3) * dt);
+    return { steer: Math.max(-1, Math.min(1, ai.steerOut)), throttle, brake, drift: false, boost };
+  }
+
+  // -------------------------------------------------------------------------
+  // Knockouts: ram someone hard enough to break their armour and they're out for a moment.
+  // Each screen only damages its own cars, then tells everyone ("ko" message).
+  // -------------------------------------------------------------------------
+
+  /** A closing impact between A and B (n points from A to B). Damages whichever of them is local. */
+  private ram(A: Car, B: Car, nx: number, nz: number, impact: number) {
+    if (impact < 7) return; // rubbing, not ramming
+    const aIn = A.vel.x * nx + A.vel.z * nz; // A's speed toward B
+    const bIn = -(B.vel.x * nx + B.vel.z * nz); // B's speed toward A
+    for (const [me, other, myIn, theirIn] of [[A, B, aIn, bIn], [B, A, bIn, aIn]] as const) {
+      if (!me.local || me.finished || me.hitCd > 0 || me.koT > 0 || me.shield > 0) continue;
+      // the car doing the hitting takes less of it
+      const share = Math.min(1, Math.max(0.15, (Math.max(0, theirIn) + 1) / (Math.max(0, myIn) + Math.max(0, theirIn) + 2)));
+      const dmg = (impact - 7) * 4.5 * share * (other.boosting ? 1.6 : 1);
+      me.armor -= dmg;
+      me.hitCd = 0.35;
+      me.lastHitBy = other.id;
+      const lp = this.lpOf(me);
+      if (me.armor <= 0) {
+        const away = me === A ? -1 : 1; // fly away from the other car
+        this.knockOut(me, other, nx * away, nz * away);
+      } else if (lp && dmg > 15) this.toast(lp, `ARMOR ${Math.round(me.armor)}%`, 'bad');
+    }
+  }
+
+  private knockOut(car: Car, by: Car | null, dx: number, dz: number, cause: 'ram' | 'worm' = 'ram') {
+    car.armor = 0;
+    car.koT = KO_TIME;
+    if (cause === 'ram') car.knock(new THREE.Vector3(dx, 0, dz).normalize(), 17); // the worm already threw it
+    this.netSend({ t: 'ko', id: car.id, by: by?.id ?? null, cause });
+    this.onKnockout(car, by, cause);
+  }
+
+  /** Runs on every screen when any car is knocked out. */
+  private onKnockout(car: Car, by: Car | null, cause: 'ram' | 'worm' = 'ram') {
+    this.sfx.clip('knockout');
+    for (let k = 0; k < 40; k++) {
+      const a = Math.random() * Math.PI * 2, v = 6 + Math.random() * 12;
+      this.fx.emit(car.pos.x, car.pos.y + 1, car.pos.z, Math.cos(a) * v, 4 + Math.random() * 10, Math.sin(a) * v,
+        k % 3 ? SAND : KO_FLASH, 1, 0.8 + Math.random() * 1.2, 1.1, { gravity: 12, grow: 1.2, drag: 1.5 });
+    }
+    const victim = this.lpOf(car), hitter = by && this.lpOf(by);
+    if (victim) {
+      victim.cam.shake = 1.2;
+      this.toast(victim, cause === 'worm' ? 'THE WORM GOT YOU' : by ? `KNOCKED OUT BY ${by.style.name.toUpperCase()}` : 'KNOCKED OUT', 'bad');
+      this.haptic(car, [200, 60, 300], 1);
+    }
+    if (hitter && by) {
+      by.score += 300;
+      this.toast(hitter, `KNOCKOUT! ${car.style.name.toUpperCase()} IS OUT`, 'good');
+      this.haptic(by, [60, 40, 60], 0.7);
+    }
+    if (!victim && !hitter) this.hud.toast(cause === 'worm' ? `The worm got ${car.style.name}` : `${by ? by.style.name : 'Someone'} knocked out ${car.style.name}`, 'info');
+  }
+
+  /** Per-step knockout bookkeeping for a car this screen simulates. */
+  private tickKnockout(car: Car, dt: number, racing: boolean) {
+    car.hitCd = Math.max(0, car.hitCd - dt);
+    car.shield = Math.max(0, car.shield - dt);
+    if (car.koT > 0) {
+      car.koT -= dt;
+      if (car.koT <= 0) {
+        car.koT = 0;
+        this.respawn(car);
+        car.armor = MAX_ARMOR;
+        car.shield = SHIELD_TIME;
+      }
+    } else if (racing && car.armor < MAX_ARMOR) car.armor = Math.min(MAX_ARMOR, car.armor + 2.5 * dt); // slow repair
   }
 
   private collide() {
@@ -626,27 +1312,38 @@ export class Game {
     for (let a = 0; a < cars.length; a++) {
       for (let b = a + 1; b < cars.length; b++) {
         const A = cars[a], B = cars[b];
+        if (!A.local && !B.local) continue;
+        if (A.koT > 0 || B.koT > 0 || A.shield > 0 || B.shield > 0) continue; // ghosts: no hits, no pushing
         const dx = B.pos.x - A.pos.x, dz = B.pos.z - A.pos.z, dy = B.pos.y - A.pos.y;
         const d2 = dx * dx + dz * dz;
         const r = A.radius + B.radius;
         if (d2 > r * r || Math.abs(dy) > 2.5 || d2 < 1e-6) continue;
-        const d = Math.sqrt(d2), nx = dx / d, nz = dz / d, push = (r - d) / 2;
-        A.pos.x -= nx * push; A.pos.z -= nz * push;
-        B.pos.x += nx * push; B.pos.z += nz * push;
+        const d = Math.sqrt(d2), nx = dx / d, nz = dz / d;
+        const overlap = Math.min(r - d, 1.5); // cap the shove so nobody gets launched into rocks
+        // remote cars are moved by their own owner — only push our side
+        const shareA = A.local ? (B.local ? 0.5 : 1) : 0, shareB = B.local ? (A.local ? 0.5 : 1) : 0;
+        A.pos.x -= nx * overlap * shareA; A.pos.z -= nz * overlap * shareA;
+        B.pos.x += nx * overlap * shareB; B.pos.z += nz * overlap * shareB;
         const rel = (B.vel.x - A.vel.x) * nx + (B.vel.z - A.vel.z) * nz;
+        if (rel < 0 && this.phase === 'race') this.ram(A, B, nx, nz, -rel);
         if (rel < 0) {
           const j = -rel * 0.8;
-          A.vel.x -= nx * j * 0.5; A.vel.z -= nz * j * 0.5;
-          B.vel.x += nx * j * 0.5; B.vel.z += nz * j * 0.5;
+          A.vel.x -= nx * j * shareA; A.vel.z -= nz * j * shareA;
+          B.vel.x += nx * j * shareB; B.vel.z += nz * j * shareB;
           if (-rel > 8) {
-            A.water -= 2; B.water -= 2;
-            if (A === this.player || B === this.player) { this.shake = Math.max(this.shake, 0.35); this.onHaptic(40); this.sfx.hit(); this.player.score += 50; }
+            for (const c of [A, B]) {
+              if (!c.local) continue;
+              c.water -= 2;
+              const lp = this.lpOf(c);
+              if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.35); this.haptic(c, 60 + Math.min(80, -rel * 3), Math.min(1, 0.4 - rel / 30)); this.sfx.hit(); c.score += 50; }
+            }
           }
         }
       }
     }
-    const t = this.world.track;
+    // rocks last, so a car shoved by another car can't end up inside a rock
     for (const car of cars) {
+      if (!car.local) continue;
       for (const c of this.colliders) {
         const dx = car.pos.x - c.x, dz = car.pos.z - c.z;
         const r = c.r + car.radius * 0.8;
@@ -659,36 +1356,40 @@ export class Game {
           car.vel.x -= nx * vn * 1.4; car.vel.z -= nz * vn * 1.4;
           if (vn < -12) {
             car.water -= 3;
-            if (car === this.player) { this.shake = Math.max(this.shake, 0.5); this.onHaptic(60); this.sfx.hit(); }
-          }
-        }
-      }
-      // canyon walls are solid
-      if (t.wall[car.idx]) {
-        const pr = t.project(car.pos.x, car.pos.z, 30);
-        if (pr) {
-          const lim = pr.halfW + 0.5;
-          if (Math.abs(pr.lateral) > lim) {
-            const s = Math.sign(pr.lateral);
-            const rgt = t.right(pr.i);
-            const over = Math.abs(pr.lateral) - lim;
-            car.pos.x -= rgt.x * s * over; car.pos.z -= rgt.z * s * over;
-            const vn = (car.vel.x * rgt.x + car.vel.z * rgt.z) * s;
-            if (vn > 0) {
-              car.vel.x -= rgt.x * s * vn * 1.5; car.vel.z -= rgt.z * s * vn * 1.5;
-              car.vel.x *= 0.96; car.vel.z *= 0.96;
-              for (let k = 0; k < 6; k++) this.fx.emit(car.pos.x + rgt.x * s * 2, car.pos.y + 0.8, car.pos.z + rgt.z * s * 2, (Math.random() - 0.5) * 8, Math.random() * 5, (Math.random() - 0.5) * 8, SPICE_GLOW, 1, 0.25, 0.35, { gravity: 16 });
-              if (vn > 10) { car.water -= 2; if (car === this.player) { this.shake = Math.max(this.shake, 0.4); this.sfx.hit(); this.onHaptic(50); } }
-            }
+            const lp = this.lpOf(car);
+            if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.5); this.haptic(car, 90, 0.85); this.sfx.hit(); }
           }
         }
       }
     }
+    // canyon walls are solid
+    const t = this.world.track;
+    for (const car of cars) {
+      if (!car.local || !t.wall[car.idx]) continue;
+      const pr = t.project(car.pos.x, car.pos.z, 30);
+      if (!pr) continue;
+      const lim = pr.halfW + 0.5;
+      if (Math.abs(pr.lateral) <= lim) continue;
+      const sgn = Math.sign(pr.lateral);
+      const rgt = t.right(pr.i);
+      const over = Math.abs(pr.lateral) - lim;
+      car.pos.x -= rgt.x * sgn * over; car.pos.z -= rgt.z * sgn * over;
+      const vn = (car.vel.x * rgt.x + car.vel.z * rgt.z) * sgn;
+      if (vn > 0) {
+        car.vel.x -= rgt.x * sgn * vn * 1.5; car.vel.z -= rgt.z * sgn * vn * 1.5;
+        car.vel.x *= 0.96; car.vel.z *= 0.96;
+        for (let q = 0; q < 6; q++) this.fx.emit(car.pos.x + rgt.x * sgn * 2, car.pos.y + 0.8, car.pos.z + rgt.z * sgn * 2, (Math.random() - 0.5) * 8, Math.random() * 5, (Math.random() - 0.5) * 8, SPICE_GLOW, 1, 0.25, 0.35, { gravity: 16 });
+        const lp = this.lpOf(car);
+        if (vn > 10) { car.water -= 2; if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.4); this.sfx.hit(); this.haptic(car, 70, 0.65); } }
+      }
+    }
   }
 
+  /** Boost pads on the road (for the cars this screen simulates). */
   private pads(dt: number) {
     const t = this.world.track;
     for (const car of this.cars) {
+      if (!car.local) continue;
       const cool = (this.padCool.get(car) ?? 0) - dt;
       this.padCool.set(car, cool);
       if (cool > 0 || !car.grounded) continue;
@@ -699,21 +1400,27 @@ export class Game {
         if (Math.abs(n.lateral - pad.lat) > pad.w + 0.8) continue;
         car.miniBoost = Math.max(car.miniBoost, 1.3);
         this.padCool.set(car, 1.2);
-        if (car === this.player && this.phase === 'race') {
-          this.hud.toast('SPICE RUSH!', 'good');
+        const lp = this.lpOf(car);
+        if (lp && this.phase === 'race') {
+          this.toast(lp, 'SPICE RUSH!', 'good');
           this.sfx.boost();
-          this.flash = 0.18;
-          this.onHaptic(40);
+          if (lp === this.locals[0]) this.flash = 0.18;
+          this.haptic(car, 90, 0.5);
           car.score += 10;
         }
       }
     }
   }
 
-  /** Spice blows: the sand swells, then a pre-spice mass erupts in a column of melange. */
-  private geysers(dt: number) {
+  /**
+   * Spice blows: the sand swells, then a pre-spice mass erupts in a column of melange.
+   * Timed off the wall clock so eruptions line up across screens; only this screen's cars get launched.
+   */
+  private geysers() {
+    const now = Date.now() / 1000;
+    const focus = this.focusCar()?.pos;
     for (const [k, g] of this.world.geysers.entries()) {
-      const ph = (this.time + g.phase) % g.period;
+      const ph = (((now + g.phase) % g.period) + g.period) % g.period;
       const erupt = ph < 1.8;
       const warn = ph > g.period - 1.4;
       const y = this.world.height(g.x, g.z);
@@ -723,104 +1430,184 @@ export class Game {
       mound.scale.set(1 + swell * 0.25, erupt ? 0.15 : 1 + swell * 1.6 + Math.sin(this.time * 40) * swell * 0.1, 1 + swell * 0.25);
       stain.emissiveIntensity = erupt ? 2.5 : 0.2 + swell * 1.5;
       if (warn && Math.random() < 0.6) this.fx.emit(g.x + (Math.random() - 0.5) * 4, y + 0.4, g.z + (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 2, 1.5 + Math.random() * 2, (Math.random() - 0.5) * 2, SAND, 0.45, 1.6, 1, { grow: 2, gravity: 1 });
-      if (erupt) {
-        const near = this.focusCar().pos.distanceToSquared(new THREE.Vector3(g.x, y, g.z)) < 300 * 300;
-        for (let n = 0; n < (near ? 5 : 2); n++) {
-          this.fx.emit(g.x + (Math.random() - 0.5) * 2.5, y + 0.6, g.z + (Math.random() - 0.5) * 2.5,
-            (Math.random() - 0.5) * 6, 14 + Math.random() * 16, (Math.random() - 0.5) * 6, SPICE_DUST, 0.7, 2.2 + Math.random() * 2.5, 2.4, { gravity: 6, grow: 2.6, drag: 0.7 });
-        }
-        if (near && Math.random() < 0.7) this.fx.emit(g.x, y + 1, g.z, (Math.random() - 0.5) * 5, 10 + Math.random() * 12, (Math.random() - 0.5) * 5, SPICE_GLOW, 1, 0.5, 1.4, { gravity: 8, grow: 0.8 });
-        for (const car of this.cars) {
-          const dx = car.pos.x - g.x, dz = car.pos.z - g.z;
-          if (dx * dx + dz * dz > 4 * 4) continue;
-          if ((this.geyserHit.get(car) ?? -9) > this.time - 2) continue;
-          this.geyserHit.set(car, this.time);
-          car.vy = 15;
-          car.grounded = false;
-          car.spice = Math.min(MAX_SPICE, car.spice + 18);
-          if (car === this.player && this.phase === 'race') { this.hud.toast('SPICE BLOW!', 'good'); this.shake = 0.5; this.onHaptic([60, 40, 90]); car.score += 40; this.sfx.boost(); }
-        }
+      if (!erupt) continue;
+      const near = !!focus && focus.distanceToSquared(new THREE.Vector3(g.x, y, g.z)) < 300 * 300;
+      for (let n = 0; n < (near ? 5 : 2); n++) {
+        this.fx.emit(g.x + (Math.random() - 0.5) * 2.5, y + 0.6, g.z + (Math.random() - 0.5) * 2.5,
+          (Math.random() - 0.5) * 6, 14 + Math.random() * 16, (Math.random() - 0.5) * 6, SPICE_DUST, 0.7, 2.2 + Math.random() * 2.5, 2.4, { gravity: 6, grow: 2.6, drag: 0.7 });
+      }
+      if (near && Math.random() < 0.7) this.fx.emit(g.x, y + 1, g.z, (Math.random() - 0.5) * 5, 10 + Math.random() * 12, (Math.random() - 0.5) * 5, SPICE_GLOW, 1, 0.5, 1.4, { gravity: 8, grow: 0.8 });
+      for (const car of this.cars) {
+        if (!car.local) continue;
+        const dx = car.pos.x - g.x, dz = car.pos.z - g.z;
+        if (dx * dx + dz * dz > 4 * 4) continue;
+        if ((this.geyserHit.get(car) ?? -9) > this.time - 2) continue;
+        this.geyserHit.set(car, this.time);
+        car.vy = 15;
+        car.grounded = false;
+        car.spice = Math.min(MAX_SPICE, car.spice + 18);
+        const lp = this.lpOf(car);
+        if (lp && this.phase === 'race') { this.toast(lp, 'SPICE BLOW!', 'good'); lp.cam.shake = 0.5; this.haptic(car, [60, 40, 90], 0.7); car.score += 40; this.sfx.boost(); }
       }
     }
-    void dt;
   }
 
   private pickupCheck() {
-    for (const s of this.spice.items) {
-      if (s.respawn > 0) continue;
+    for (const it of this.spice.items) {
+      if (it.respawn > 0) continue;
       for (const car of this.cars) {
-        const dx = car.pos.x - s.pos.x, dz = car.pos.z - s.pos.z, dy = car.pos.y + 1 - s.pos.y;
+        if (!car.local) continue;
+        const dx = car.pos.x - it.pos.x, dz = car.pos.z - it.pos.z, dy = car.pos.y + 1 - it.pos.y;
         if (dx * dx + dz * dz + dy * dy > 10) continue;
-        s.respawn = 7;
+        it.respawn = 7;
         car.spice = Math.min(MAX_SPICE, car.spice + 9);
-        if (car === this.player) { this.sfx.spice(); car.score += 5; this.onHaptic(12); }
-        for (let k = 0; k < 18; k++) this.fx.emit(s.pos.x, s.pos.y, s.pos.z, (Math.random() - 0.5) * 10, Math.random() * 8, (Math.random() - 0.5) * 10, SPICE_GLOW, 1, 0.5 + Math.random() * 0.5, 0.7, { gravity: 10, grow: 0.5 });
+        if (this.lpOf(car)) { this.sfx.spice(); car.score += 5; this.haptic(car, 15, 0.15); }
+        for (let k = 0; k < 18; k++) this.fx.emit(it.pos.x, it.pos.y, it.pos.z, (Math.random() - 0.5) * 10, Math.random() * 8, (Math.random() - 0.5) * 10, SPICE_GLOW, 1, 0.5 + Math.random() * 0.5, 0.7, { gravity: 10, grow: 0.5 });
         break;
       }
     }
     for (const w of this.waters) {
       if (w.respawn > 0) continue;
       for (const car of this.cars) {
+        if (!car.local) continue;
         const dx = car.pos.x - w.pos.x, dz = car.pos.z - w.pos.z;
         if (dx * dx + dz * dz > 12) continue;
         w.respawn = 14;
         w.mesh.visible = false;
         car.water = Math.min(MAX_WATER, car.water + 35);
-        if (car === this.player) { this.sfx.water(); this.hud.toast('+WATER', 'info'); this.onHaptic(30); }
+        const lp = this.lpOf(car);
+        if (lp) { this.sfx.water(); this.toast(lp, '+WATER', 'info'); this.haptic(car, 30, 0.3); }
         for (let k = 0; k < 24; k++) this.fx.emit(w.pos.x, w.pos.y, w.pos.z, (Math.random() - 0.5) * 8, Math.random() * 10, (Math.random() - 0.5) * 8, WATER_GLOW, 1, 0.6, 0.9, { gravity: 14, grow: 0.6 });
         break;
       }
     }
   }
 
+  /** Name the track section as this screen's player enters it. */
   private sectionBanner() {
-    const s = this.world.track.section[this.player.idx];
-    if (s === this.lastSection) return;
-    const first = this.lastSection === -2;
-    this.lastSection = s;
-    if (s < 0 || first) return;
-    const sec = SECTIONS[s];
-    this.hud.banner(sec.name, sec.rock ? 'ROCK · SHAI-HULUD CANNOT FOLLOW' : 'OPEN SAND · WALK WITHOUT RHYTHM', !!sec.rock);
+    const lp = this.locals[0];
+    if (!lp?.car || this.locals.length > 1) return;
+    const sec = this.world.track.section[lp.car.idx];
+    if (sec === lp.lastSection) return;
+    const first = lp.lastSection === -2;
+    lp.lastSection = sec;
+    if (sec < 0 || first) return;
+    const S = SECTIONS[sec];
+    this.hud.banner(S.name, S.rock ? 'ROCK · SHAI-HULUD CANNOT FOLLOW' : 'OPEN SAND · WALK WITHOUT RHYTHM', !!S.rock);
   }
 
+  // -------------------------------------------------------------------------
+  // Worm
+  // -------------------------------------------------------------------------
+
+  /** Leader only: decide who the worm hunts, and spectacle breaches. */
   private wormDirector(dt: number) {
-    if (this.worm.active || this.worm.cooldown > 0) return;
-    const p = this.player;
-    if (this.phase === 'race' && p.isPlayer) {
-      if (p.heat >= 100) {
-        if (this.worm.hunt(p)) {
-          p.heat = 45;
-          this.hud.toast('WORMSIGN!', 'bad');
-          this.onHaptic([120, 80, 120, 80, 200]);
-          this.nearMissArmed = true;
-          this.huntedPlayer = true;
+    if (!this.isLeader || this.worm.active || this.worm.cooldown > 0) return;
+    if (this.phase === 'race') {
+      const huntable = (c: Car) => !c.finished && c.koT <= 0 && c.shield <= 0 && c.wormImmune <= 0 && !this.isStale(c);
+      // whoever is in front is the worm's favourite: it notices them sooner and goes after them first
+      const front = this.ranked().find((c) => !c.finished && !this.isStale(c));
+      const candidates = this.cars
+        .filter((c) => huntable(c) && (c.heat >= 100 || (c === front && c.heat >= 65)))
+        .sort((a, b) => Number(b === front) - Number(a === front) || Number(b.human) - Number(a.human));
+      let target = candidates[0];
+      // a hungry worm doesn't wait for anyone to make noise
+      this.wormHunger -= dt;
+      if (!target && this.wormHunger <= 0) {
+        const prey = this.cars.filter((c) => huntable(c) && c.surface !== 'rock');
+        target = front && prey.includes(front) && Math.random() < 0.8 ? front : prey[Math.floor(Math.random() * prey.length)];
+        if (!target) this.wormHunger = 3; // nobody huntable right now: look again soon
+      }
+      if (target) {
+        // it gets hungry again sooner while someone is running away with the race
+        this.wormHunger = target === front ? 18 + Math.random() * 10 : 25 + Math.random() * 15;
+        if (!target.human && target !== front && Math.random() < 0.5) { if (target.local) target.heat = 40; return; }
+        if (this.worm.hunt(target)) {
+          if (target.local) target.heat = 45;
+          this.markHunted(target);
         }
         return;
       }
-      for (const car of this.cars) {
-        if (car !== p && car.heat >= 100 && p.heat < 70) {
-          car.heat = 40;
-          if (Math.random() < 0.5) this.worm.hunt(car);
-          return;
-        }
-      }
     }
-    const focus = this.focusCar();
-    if (Math.random() < dt * (this.phase === 'menu' ? 0.22 : 0.05)) {
-      const f = focus.forward;
+    // occasional breach in view of someone, but never near any car
+    if (Math.random() < dt * (this.phase === 'race' ? 0.05 : 0.25)) {
+      const ref = this.player;
+      if (!ref) return;
+      const f = ref.forward;
       const side = Math.random() < 0.5 ? -1 : 1;
-      const d = this.phase === 'menu' ? 80 + Math.random() * 50 : 110 + Math.random() * 60;
-      const at = new THREE.Vector3(focus.pos.x + f.x * d - f.z * side * 75, 0, focus.pos.z + f.z * d + f.x * side * 75);
-      if (this.world.track.nearest(at.x, at.z, 32).i < 0) this.worm.ambientBreach(at);
+      const d = this.phase === 'race' ? 110 + Math.random() * 60 : 80 + Math.random() * 50;
+      const at = new THREE.Vector3(ref.pos.x + f.x * d - f.z * side * 75, 0, ref.pos.z + f.z * d + f.x * side * 75);
+      const clear = this.cars.every((c) => (c.pos.x - at.x) ** 2 + (c.pos.z - at.z) ** 2 > 60 * 60);
+      if (clear && this.world.track.nearest(at.x, at.z, 32).i < 0) this.worm.ambientBreach(at);
     }
   }
 
-  /** Every so often a colossal worm breaches on the horizon. Pure spectacle. */
+  private markHunted(car: Car | undefined) {
+    const lp = car && this.lpOf(car);
+    if (!lp) return;
+    lp.hunted = true;
+    lp.wasHit = false;
+    lp.breachDist = 999;
+    if (this.phase === 'race') {
+      this.toast(lp, 'WORMSIGN!', 'bad');
+      this.haptic(car!, [120, 80, 120, 80, 200], 0.5);
+    }
+  }
+
+  private wormHit(car: Car) {
+    car.heat = 0;
+    car.wormImmune = 3;
+    const lp = this.lpOf(car);
+    if (this.phase === 'race' && !car.finished && car.koT <= 0) {
+      if (lp) { lp.cam.shake = 1.4; lp.wasHit = true; }
+      this.knockOut(car, null, 0, 0, 'worm');
+      return;
+    }
+    car.water -= 35;
+    if (lp) {
+      lp.cam.shake = 1.4;
+      lp.wasHit = true;
+      this.toast(lp, 'SWALLOWED… ALMOST', 'bad');
+      this.sfx.hit();
+      this.haptic(car, [250, 60, 250], 1);
+    }
+  }
+
+  private wormGaveUp(car: Car) {
+    const lp = this.lpOf(car);
+    if (lp && this.phase === 'race') {
+      this.toast(lp, 'SAFE ON ROCK', 'good');
+      this.sfx.safe();
+      car.score += 150;
+      lp.hunted = false;
+    }
+  }
+
+  private wormBreach(at: THREE.Vector3, colossal: boolean) {
+    if (colossal) {
+      for (const lp of this.locals) { lp.cam.shake = Math.max(lp.cam.shake, 0.35); if (lp.car) this.haptic(lp.car, [200, 100, 400], 0.6); }
+      this.sfx.roar();
+      if (this.phase === 'race') this.hud.toast('SHAI-HULUD!', 'bad');
+      return;
+    }
+    for (const lp of this.locals) {
+      if (!lp.car) continue;
+      const d = at.distanceTo(lp.car.pos);
+      if (lp.hunted && !this.worm.ambient) lp.breachDist = d;
+      lp.cam.shake = Math.max(lp.cam.shake, Math.max(0, 1.2 - d / 150));
+      if (d < 120) this.haptic(lp.car, Math.round(300 * (1 - d / 120)) + 50, 1 - d / 160);
+    }
+    const d0 = this.player ? at.distanceTo(this.player.pos) : 999;
+    if (d0 < 260) this.sfx.roar();
+  }
+
+  /** Every so often a colossal worm breaches on the horizon. Pure spectacle, local to this screen. */
   private colossusDirector(dt: number) {
     this.colossusT -= dt;
     if (this.colossusT > 0 || this.colossus.active) return;
     this.colossusT = 70 + Math.random() * 50;
     const focus = this.focusCar();
+    if (!focus) return;
     const f = focus.forward;
     const a = Math.atan2(f.z, f.x) + (Math.random() - 0.5) * 1.2;
     const d = 480 + Math.random() * 200;
@@ -829,58 +1616,47 @@ export class Game {
     this.colossus.ambientBreach(at, dir);
   }
 
-  private wormHit(car: Car) {
-    car.water -= 35;
-    car.heat = 0;
-    if (car === this.player && car.isPlayer) {
-      this.shake = 1.5;
-      this.flash = 0.3;
-      this.hud.toast('SWALLOWED… ALMOST', 'bad');
-      this.sfx.hit();
-      this.onHaptic([250, 60, 250]);
-      this.nearMissArmed = false;
+  /** The car this screen is mostly looking at. */
+  private focusCar(): Car | undefined { return this.phase === 'lobby' && this.shot ? this.shot.car : this.player; }
+
+  /** After a hunt ends: a real near miss = it erupted close to you and you weren't hit. */
+  private settleHunts() {
+    if (this.worm.state !== 'idle') return;
+    for (const lp of this.locals) {
+      if (!lp.hunted) continue;
+      if (lp.car && !lp.wasHit && lp.breachDist < 35 && this.phase === 'race') {
+        lp.car.score += 200;
+        this.toast(lp, 'NEAR MISS +200', 'good');
+      }
+      lp.hunted = false;
     }
   }
-
-  private wormBreach(at: THREE.Vector3, colossal: boolean) {
-    const d = at.distanceTo(this.focusCar().pos);
-    if (colossal) {
-      this.shake = Math.max(this.shake, 0.35);
-      this.sfx.roar();
-      this.onHaptic([200, 100, 400]);
-      if (this.phase === 'race') this.hud.toast('SHAI-HULUD!', 'bad');
-      return;
-    }
-    this.shake = Math.max(this.shake, Math.max(0, 1.3 - d / 150));
-    if (d < 260) this.sfx.roar();
-    if (d < 120) this.onHaptic(Math.round(300 * (1 - d / 120)) + 50);
-  }
-
-  private focusCar() { return this.phase === 'menu' && this.shot ? this.shot.car : this.player; }
 
   // -------------------------------------------------------------------------
   // Frame
   // -------------------------------------------------------------------------
 
-  fastForward(seconds: number) { for (let t = 0; t < seconds; t += STEP) this.update(STEP); }
-
-  frame(dtRaw: number) {
-    const dt = Math.min(0.1, dtRaw);
-    this.update(dt);
-    if (this.post) {
-      const sun = this.env.sunScreen(this.camera, (x, z) => this.world.height(x, z));
-      this.post.render(dt, { time: this.time, sun, boost: this.player.boosting && this.phase !== 'select' ? 1 : 0, danger: this.danger, flash: this.flash });
-    } else this.renderer.render(this.scene, this.camera);
+  fastForward(seconds: number) {
+    for (let t = 0; t < seconds; t += STEP) this.update(STEP);
   }
 
-  private update(dt: number) {
+  frame(dtRaw: number) {
+    dtRaw = Math.max(0, dtRaw);
+    const dt = Math.min(0.1, dtRaw);
+    this.adaptQuality(dtRaw);
+    this.update(dt, Math.min(1, dtRaw)); // countdown follows the real clock even on a slow screen
+    this.render(dt);
+  }
+
+  private update(dt: number, clockDt = dt) {
     if (!this.paused) {
       this.time += dt;
-      if (this.phase === 'countdown') this.tickCountdown(dt);
+      if (this.phase === 'countdown') this.tickCountdown(clockDt);
       this.acc += dt;
       let n = 0;
       while (this.acc >= STEP && n < 6) { this.stepSim(STEP); this.acc -= STEP; n++; }
       if (n === 6) this.acc = 0;
+      this.settleHunts();
       this.animatePickups(dt);
       this.carEffects(dt);
       this.ambientSand(dt);
@@ -894,47 +1670,53 @@ export class Game {
     this.decor.update(this.time);
     let leader = this.cars[0];
     for (const c of this.cars) if (c.progress > leader.progress) leader = c;
-    this.dune.update(this.paused ? 0 : dt, this.time, this.phase === 'select' ? this.showroom.spot : this.focusCar().pos, leader.pos);
+    const duneFocus = this.selecting ? this.showroom.spot : this.focusCar()?.pos ?? this.locals[0]?.cam.cam.position ?? new THREE.Vector3();
+    this.dune.update(this.paused ? 0 : dt, this.time, duneFocus, leader?.pos ?? duneFocus);
     (this.world.material.userData.uniforms.uTime as { value: number }).value = this.time;
     for (const c of this.cars) c.syncModel(dt, this.world);
-    if (this.phase === 'select') this.showroomFrame(dt);
-    this.updateCamera(dt);
-    this.env.update(this.camera, this.phase === 'select' ? this.showroom.spot : this.focusCar().pos, this.time);
-    this.updateHud();
-    const engineOn = this.phase === 'race' || this.phase === 'countdown';
-    this.sfx.engine(this.player.speed, this.player.boosting, engineOn);
-    this.sfx.rumble(this.danger);
-  }
-
-  /** Phone tilt / buttons, gamepad and held keys scroll the driver grid. */
-  private selectInput(dt: number) {
-    if (this.phase !== 'select') return;
-    this.selCool -= dt;
-    // keyboard is handled by keydown (one step per press); here: phone tilt/buttons and gamepad stick
-    let s = 0;
-    if (this.input.remoteActive) s = this.input.remote?.s ?? 0;
-    else for (const pad of navigator.getGamepads ? navigator.getGamepads() : []) if (pad) { s = pad.axes[0] ?? 0; break; }
-    if (Math.abs(s) > 0.55 && this.selCool <= 0) {
-      this.select(this.selIndex + Math.sign(s));
-      this.selCool = this.input.remoteActive ? 0.45 : 0.28;
+    if (this.selecting) this.showroomFrame(dt);
+    const cine = this.phase === 'lobby' ? this.cinematic() : null;
+    for (const [i, lp] of this.locals.entries()) {
+      if (i === 0 && this.selecting) { this.showroomCamera(lp.cam, dt); continue; }
+      if (cine) { lp.cam.danger = 0; lp.cam.aim(dt, cine.desired, cine.look, cine.rate, this.world, 64); continue; }
+      const car = lp.car ?? this.cars[0];
+      if (!car) continue;
+      let danger = 0;
+      if (this.worm.active) {
+        const d = this.worm.dangerPos.distanceTo(car.pos);
+        danger = Math.max(0, 1 - d / (this.worm.state === 'breach' ? 140 : 100));
+      }
+      lp.cam.danger += (danger - lp.cam.danger) * Math.min(1, 5 * dt);
+      const mode = this.phase === 'results' ? 'orbit' : this.phase === 'countdown' ? 'swoop' : 'chase';
+      lp.cam.update(dt, car, this.world, mode, Math.max(0, (this.countT - 0.6) / 3.6));
     }
-    if (Math.abs(s) < 0.3) this.selCool = Math.min(this.selCool, 0);
+    const view = this.locals[0]?.cam.cam;
+    if (view) this.env.update(view, this.selecting ? this.showroom.spot : this.focusCar()?.pos ?? view.position, this.time);
+    this.updateHud();
+    this.boostRumble();
+    const p = this.player;
+    const lobbyCar = this.phase === 'lobby' && !this.selecting ? this.focusCar() : undefined;
+    if (lobbyCar) this.sfx.engine(lobbyCar.speed, lobbyCar.boosting, true, 0.45); // the attract race, quietly
+    else this.sfx.engine(p?.speed ?? 0, !!p?.boosting, !this.selecting && (this.phase === 'race' || this.phase === 'countdown'));
+    this.sfx.rumble(this.locals[0]?.cam.danger ?? 0);
+    // broadcast my cars ~20x/s
+    const now = performance.now();
+    if (this.multiDisplay && now - this.lastSend > 50 && this.phase !== 'lobby') {
+      this.lastSend = now;
+      const mine = this.cars.filter((c) => c.local);
+      if (mine.length) this.netSend({ t: 'cs', c: mine.map((c) => c.snapshot()) });
+    }
   }
 
-  private showroomFrame(dt: number) {
-    const sr = this.showroom;
-    const car = this.garage[this.selIndex];
-    const spin = this.time * 0.35;
-    car.yaw = spin;
-    car.pos.set(sr.spot.x, sr.spot.y + 0.9, sr.spot.z);
-    car.syncModel(dt);
-    car.model.root.position.y = sr.spot.y + 0.9;
-    sr.pedestal.rotation.y = spin;
-    // the hero poses in front of the car, toward the camera
-    const fig = sr.figures[this.selIndex];
-    const a = Math.atan2(this.env.sunDir.z, this.env.sunDir.x) + 0.55;
-    // screen-right of the camera = (sin a, -cos a)
-    fig.root.position.set(Math.cos(a) * 3.6 + Math.sin(a) * 2.3, sr.top, Math.sin(a) * 3.6 - Math.cos(a) * 2.3);
+  /** Controllers hum while their car is boosting (refreshed a few times a second). */
+  private rumbleAt = 0;
+  private boostRumble() {
+    const now = performance.now();
+    if (now - this.rumbleAt < 110 || this.phase !== 'race' || this.paused) return;
+    const lp = this.locals.find((l) => l.source.type === 'local' && l.car?.boosting && l.car.koT <= 0);
+    if (!lp) return;
+    this.rumbleAt = now;
+    this.input.rumble(0.12, 0.32, 150);
   }
 
   private tickCountdown(dt: number) {
@@ -947,16 +1729,16 @@ export class Game {
       this.lastCount = c;
       this.hud.countdown(String(c));
       this.sfx.count(false);
-      this.onHaptic(40);
+      for (const lp of this.locals) this.onHaptic(lp, 40, 0.3);
     }
     if (this.countT <= 0.6) {
       this.hud.countdown('GO!');
       this.sfx.count(true);
-      this.onHaptic(120);
+      for (const lp of this.locals) this.onHaptic(lp, 120, 0.7);
       this.flash = 0.25;
       this.setPhase('race');
-      this.hud.showTouch(this.isTouch && !this.input.remoteActive);
-      for (const car of this.cars) car.miniBoost = 0.7;
+      this.hud.showTouch(this.isTouch && this.locals.some((l) => l.source.type === 'local'));
+      for (const car of this.cars) if (car.local) car.miniBoost = 0.7; // launch boost
     }
   }
 
@@ -964,7 +1746,7 @@ export class Game {
     const now = this.time;
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
     const Y = new THREE.Vector3(0, 1, 0);
-    const near = this.focusCar().pos;
+    const near = this.focusCar()?.pos ?? new THREE.Vector3();
     this.spice.items.forEach((it, k) => {
       if (it.respawn > 0) it.respawn -= dt;
       const show = it.respawn <= 0;
@@ -986,9 +1768,9 @@ export class Game {
   }
 
   private carEffects(dt: number) {
-    if (this.phase === 'select') return;
     const tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3();
-    const focus = this.focusCar().pos;
+    const focus = this.focusCar()?.pos ?? this.locals[0]?.cam.cam.position ?? new THREE.Vector3();
+    const mine = new Set(this.locals.map((l) => l.car));
     for (const car of this.cars) {
       const f = car.forward.clone();
       const rx = -f.z, rz = f.x;
@@ -1013,7 +1795,7 @@ export class Game {
 
       // sand rooster tails
       if (car.grounded && sp > 6) {
-        const rate = (car.surface === 'sand' ? 38 : car.surface === 'track' ? 14 : 4) * Math.min(1.5, sp / 30) * (car.drifting ? 2.2 : 1) * (car === this.player ? 1 : 0.6);
+        const rate = (car.surface === 'sand' ? 38 : car.surface === 'track' ? 14 : 4) * Math.min(1.5, sp / 30) * (car.drifting ? 2.2 : 1) * (mine.has(car) ? 1 : 0.6);
         let count = rate * dt;
         while (count > 0) {
           if (Math.random() < count) {
@@ -1061,10 +1843,11 @@ export class Game {
             const a = Math.random() * Math.PI * 2;
             this.fx.emit(car.pos.x, car.pos.y + 0.3, car.pos.z, Math.cos(a) * 9 * big, 1 + Math.random() * 3, Math.sin(a) * 9 * big, SAND, 0.6, 2 + Math.random() * 2, 1.2, { grow: 2, drag: 2.5, gravity: 2 });
           }
-          if (car === this.player && car.isPlayer) {
-            this.shake = Math.max(this.shake, Math.min(0.6, air * 0.4));
-            this.onHaptic(Math.round(40 + air * 40));
-            if (car.stunned <= 0 && this.phase === 'race') { car.score += 15; if (air > 0.8) this.hud.toast(air > 1.6 ? 'MEGA AIR!' : 'BIG AIR!', 'good'); }
+          const lp = this.lpOf(car);
+          if (lp && this.phase === 'race') {
+            lp.cam.shake = Math.max(lp.cam.shake, Math.min(0.6, air * 0.4));
+            this.haptic(car, Math.round(40 + air * 40), Math.min(1, 0.3 + air * 0.35));
+            if (car.stunned <= 0) { car.score += 15; if (air > 0.8) this.toast(lp, air > 1.6 ? 'MEGA AIR!' : 'BIG AIR!', 'good'); }
           }
         }
       }
@@ -1097,9 +1880,11 @@ export class Game {
     }
   }
 
+
   private ambientSand(dt: number) {
-    const c = this.camera.position;
-    const n = 50 * dt;
+    const c = this.locals[0]?.cam.cam.position;
+    if (!c) return;
+    const n = 40 * dt;
     for (let k = 0; k < n; k++) {
       if (Math.random() > n - k) break;
       const x = c.x + (Math.random() - 0.5) * 140, z = c.z + (Math.random() - 0.5) * 140;
@@ -1109,110 +1894,21 @@ export class Game {
     }
   }
 
-  // -------------------------------------------------------------------------
-  // Camera
-  // -------------------------------------------------------------------------
-
-  private camPos = new THREE.Vector3();
-  private camLook = new THREE.Vector3();
-  private camInit = false;
-
-  private camHeight(c: Car) { return c.hero.car === 'mammoth' ? 4.1 : c.hero.car === 'raptor' ? 3.4 : 3.0; }
-
-  /** Debug: pin the camera (set from the console). */
-  debugView: { pos: THREE.Vector3; look: THREE.Vector3 } | null = null;
-
-  private updateCamera(dt: number) {
-    let desired: THREE.Vector3, look: THREE.Vector3;
-    let rate = 6;
-    if (this.debugView) {
-      this.camera.position.copy(this.debugView.pos);
-      this.camera.lookAt(this.debugView.look);
-      return;
-    }
-    if (this.phase === 'select') {
-      const sr = this.showroom;
-      // stand on the sun side so the car is front-lit
-      const a = Math.atan2(this.env.sunDir.z, this.env.sunDir.x) + 0.55 + Math.sin(this.time * 0.15) * 0.3;
-      desired = new THREE.Vector3(sr.spot.x + Math.cos(a) * 14, sr.spot.y + 3.6, sr.spot.z + Math.sin(a) * 14);
-      // aim left of centre so the car + hero sit right of the info panel
-      const wide = innerWidth > innerHeight ? 2.4 : 0.6;
-      look = new THREE.Vector3(sr.spot.x - Math.sin(a) * wide, sr.spot.y + 2.0, sr.spot.z + Math.cos(a) * wide);
-      rate = 3;
-      // keep the standing hero facing the camera
-      const fig = sr.figures[this.selIndex];
-      fig.root.lookAt(new THREE.Vector3(desired.x, fig.root.getWorldPosition(new THREE.Vector3()).y, desired.z));
-      fig.root.rotation.x = 0; fig.root.rotation.z = 0;
-    } else if (this.phase === 'menu') {
-      ({ desired, look, rate } = this.cinematic(dt));
-    } else if (this.phase === 'results') {
-      const p = this.player;
-      const a = this.time * 0.25;
-      desired = new THREE.Vector3(p.pos.x + Math.cos(a) * 11, p.pos.y + 4, p.pos.z + Math.sin(a) * 11);
-      look = new THREE.Vector3(p.pos.x, p.pos.y + 1.4, p.pos.z);
-      rate = 2;
-    } else {
-      const p = this.player;
-      const f = p.forward.clone();
-      const sp = p.speed;
-      const dist = 6.6 + Math.min(sp, 55) * 0.035;
-      const height = this.camHeight(p) * 0.85 + (p.grounded ? 0 : 0.8);
-      const sw = this.phase === 'countdown' ? Math.max(0, (this.countT - 0.6) / 3.6) : 0;
-      const ang = sw * Math.PI * 1.1;
-      const fx = f.x * Math.cos(ang) - f.z * Math.sin(ang), fz = f.z * Math.cos(ang) + f.x * Math.sin(ang);
-      desired = new THREE.Vector3(p.pos.x - fx * (dist + sw * 5), p.pos.y + height + sw * 2.5, p.pos.z - fz * (dist + sw * 5));
-      look = new THREE.Vector3(p.pos.x + f.x * 6, p.pos.y + 1.5 + (this.camHeight(p) - 3) * 0.4, p.pos.z + f.z * 6);
-      rate = 7;
-    }
-    const g = this.world.height(desired.x, desired.z) + 1.5;
-    if (desired.y < g) desired.y = g;
-    if (!this.camInit) { this.camPos.copy(desired); this.camLook.copy(look); this.camInit = true; }
-    const k = 1 - Math.exp(-rate * dt);
-    this.camPos.lerp(desired, k);
-    this.camLook.lerp(look, 1 - Math.exp(-10 * dt));
-
-    let danger = 0;
-    const fc = this.focusCar();
-    if (this.worm.active) {
-      const d = this.worm.dangerPos.distanceTo(fc.pos);
-      danger = Math.max(0, 1 - d / (this.worm.state === 'breach' ? 140 : 100));
-    }
-    if (this.phase === 'select') danger = 0;
-    this.danger += (danger - this.danger) * Math.min(1, 5 * dt);
-    this.shake = Math.max(0, this.shake - dt * 1.4);
-    const s = this.shake * 0.9 + this.danger * 0.35 + (fc.boosting && this.phase === 'race' ? 0.05 : 0);
-    const cg = this.world.height(this.camPos.x, this.camPos.z) + 1.4;
-    if (this.camPos.y < cg) this.camPos.y = cg;
-    this.camera.position.copy(this.camPos).add(new THREE.Vector3((Math.random() - 0.5) * s, (Math.random() - 0.5) * s, (Math.random() - 0.5) * s));
-    const cg2 = this.world.height(this.camera.position.x, this.camera.position.z) + 1.2;
-    if (this.camera.position.y < cg2) this.camera.position.y = cg2;
-    this.camera.lookAt(this.camLook);
-
-    const sp = this.phase === 'select' ? 0 : fc.speed;
-    const fovTarget = (this.phase === 'select' ? 38 : 64) + Math.min(sp, 60) * 0.22 + (fc.boosting && this.phase !== 'select' ? 10 : 0);
-    this.fov += (fovTarget - this.fov) * Math.min(1, 4 * dt);
-    if (Math.abs(this.camera.fov - this.fov) > 0.01) {
-      this.camera.fov = this.fov;
-      this.camera.updateProjectionMatrix();
-      this.fx.setViewportHeight(this.renderer.domElement.height, this.fov);
-    }
-  }
-
-  /** Attract-mode director: chase, side tracking, trackside and drone shots. */
-  private cinematic(dt: number) {
+  /** Attract-mode camera for the lobby: cut between chase, side, trackside and drone shots. */
+  private cinematic() {
     const t = this.world.track;
-    if (!this.shot || this.time - this.shot.t > 7) {
+    if (!this.cars.length) return null;
+    if (!this.shot || this.time - this.shot.t > 7 || !this.cars.includes(this.shot.car)) {
       const kinds: Shot['kind'][] = ['chase', 'side', 'trackside', 'drone'];
       const car = this.cars[Math.floor(Math.random() * this.cars.length)];
       const kind = kinds[Math.floor(Math.random() * kinds.length)];
       const ahead = t.pointAt(car.idx + 40, (Math.random() < 0.5 ? -1 : 1) * (t.halfW[car.idx] + 6));
       ahead.y = this.world.height(ahead.x, ahead.z) + 1.6;
       this.shot = { kind, car, t: this.time, anchor: ahead, side: Math.random() < 0.5 ? -1 : 1 };
-      this.camInit = false;
+      for (const lp of this.locals) lp.cam.snap();
     }
     const s = this.shot, c = s.car, f = c.forward;
     const rx = -f.z, rz = f.x;
-    void dt;
     switch (s.kind) {
       case 'chase':
         return { desired: new THREE.Vector3(c.pos.x - f.x * 9, c.pos.y + 3.2, c.pos.z - f.z * 9), look: c.pos.clone().add(new THREE.Vector3(f.x * 6, 1.6, f.z * 6)), rate: 6 };
@@ -1225,36 +1921,99 @@ export class Game {
     }
   }
 
-  private updateHud() {
-    if (this.phase === 'menu' || this.phase === 'select') return;
-    const p = this.player;
-    const ranked = [...this.cars].sort((a, b) => {
-      if (a.finished && b.finished) return a.finishTime - b.finishTime;
-      if (a.finished !== b.finished) return a.finished ? -1 : 1;
-      return b.progress - a.progress;
-    });
-    const pos = ranked.indexOf(p) + 1;
-    this.hud.update({
-      pos, total: this.cars.length, lap: Math.max(1, p.lap), laps: LAPS, time: this.raceTime,
-      speed: p.speed, spice: p.spice, water: Math.max(0, p.water), heat: p.heat, boosting: p.boosting,
-      danger: this.danger, order: ranked.map((c) => this.cars.indexOf(c)),
-    });
-    this.hud.drawMinimap(
-      this.cars.map((c) => ({ x: c.pos.x, z: c.pos.z, color: c.hero.ui.b, player: c === p })),
-      this.worm.active ? { x: this.worm.dangerPos.x, z: this.worm.dangerPos.z, r: 1 } : null,
-    );
-    this.lastHudState = { pos, total: this.cars.length, lap: Math.max(1, Math.min(p.lap, LAPS)), laps: LAPS };
+  // -------------------------------------------------------------------------
+  // Rendering & HUD
+  // -------------------------------------------------------------------------
+
+  private layoutViewports() {
+    const W = innerWidth, H = innerHeight, n = this.locals.length;
+    const vps: Viewport[] = [];
+    if (n <= 1) vps.push({ x: 0, y: 0, w: W, h: H });
+    else if (n === 2) {
+      if (W >= H) { vps.push({ x: 0, y: 0, w: W / 2, h: H }, { x: W / 2, y: 0, w: W / 2, h: H }); }
+      else { vps.push({ x: 0, y: 0, w: W, h: H / 2 }, { x: 0, y: H / 2, w: W, h: H / 2 }); }
+    } else {
+      for (let i = 0; i < n; i++) vps.push({ x: (i % 2) * W / 2, y: Math.floor(i / 2) * H / 2, w: W / 2, h: H / 2 });
+    }
+    this.locals.forEach((lp, i) => { lp.vp = vps[i]; lp.cam.setAspect(vps[i].w / vps[i].h); });
+    this.hud.setViewports(vps, this.locals.map((l) => ({ name: l.name, color: l.car?.style.primary ?? '#fff' })));
   }
 
-  lastHudState = { pos: 8, total: 8, lap: 1, laps: LAPS };
-  get dangerLevel() { return this.danger; }
+  private render(dt: number) {
+    const r = this.renderer;
+    const H = innerHeight;
+    r.setScissorTest(false);
+    r.clear();
+    if (this.locals.length <= 1 && this.post) {
+      const lp = this.locals[0];
+      const cam = lp.cam.cam;
+      this.env.sky.position.copy(cam.position);
+      this.fx.setViewportHeight(r.domElement.height, cam.fov);
+      this.post.setCamera(cam);
+      if (lp.car) lp.car.tag.visible = false; // no label over your own car
+      const boost = lp.car?.boosting && this.phase === 'race' && !this.selecting ? 1 : 0;
+      this.post.render(dt, { time: this.time, sun: this.env.sunScreen(cam, (x, z) => this.world.height(x, z)), boost, danger: lp.cam.danger, flash: this.flash });
+      if (lp.car) lp.car.tag.visible = true;
+      return;
+    }
+    r.setScissorTest(true);
+    const pr = r.getPixelRatio();
+    for (const lp of this.locals) {
+      const v = lp.vp;
+      r.setViewport(v.x, H - v.y - v.h, v.w, v.h);
+      r.setScissor(v.x, H - v.y - v.h, v.w, v.h);
+      this.env.sky.position.copy(lp.cam.cam.position);
+      this.fx.setViewportHeight(v.h * pr, lp.cam.cam.fov);
+      if (lp.car) lp.car.tag.visible = false;
+      r.render(this.scene, lp.cam.cam);
+      if (lp.car) lp.car.tag.visible = true;
+    }
+    r.setScissorTest(false);
+  }
+
+  private ranked() {
+    return [...this.cars].sort((a, b) => {
+      if (a.finished && b.finished) return a.finishTime - b.finishTime;
+      if (a.finished !== b.finished) return a.finished ? -1 : 1;
+      return b.progress - a.progress || this.cars.indexOf(a) - this.cars.indexOf(b);
+    });
+  }
+
+  /** Per-player readout (also streamed to that player's phone). */
+  playerState(lp: LocalPlayer) {
+    const car = lp.car;
+    const ranked = this.ranked();
+    return {
+      pos: car ? ranked.indexOf(car) + 1 : 0, total: this.cars.length,
+      lap: car ? Math.max(1, Math.min(car.lap, LAPS)) : 1, laps: LAPS, time: this.raceTime,
+      speed: car?.speed ?? 0, spice: car?.spice ?? 0, water: Math.max(0, car?.water ?? 0), heat: car?.heat ?? 0,
+      boosting: !!car?.boosting, danger: lp.cam.danger, armor: car?.armor ?? MAX_ARMOR, ko: (car?.koT ?? 0) > 0,
+      order: ranked.map((c) => this.cars.indexOf(c)),
+    };
+  }
+
+  minimapData(lp?: LocalPlayer) {
+    return {
+      cars: this.cars.map((c) => ({ x: c.pos.x, z: c.pos.z, color: c.hero.ui.b, mine: lp ? c === lp.car : this.locals.some((l) => l.car === c) })),
+      worm: this.worm.active ? { x: this.worm.dangerPos.x, z: this.worm.dangerPos.z } : null,
+    };
+  }
+
+  private updateHud() {
+    if (this.phase === 'lobby' || this.selecting) return;
+    this.locals.forEach((lp, i) => this.hud.update(this.playerState(lp), i));
+    const mm = this.minimapData();
+    this.hud.drawMinimap(mm.cars, mm.worm);
+  }
 
   resize() {
     const w = innerWidth, h = innerHeight;
+    const pr = Math.min(devicePixelRatio, this.ratio);
+    if (Math.abs(this.renderer.getPixelRatio() - pr) > 0.001) this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h, false);
     this.post?.setSize(w, h);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.fx.setViewportHeight(this.renderer.domElement.height, this.camera.fov);
+    this.layoutViewports();
   }
 }
+
+export { emptyInput };
