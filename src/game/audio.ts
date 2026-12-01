@@ -1,4 +1,4 @@
-/** Synthesised audio — no sound files needed. Engine drone, worm rumble, wind and blips. */
+/** Synthesised audio (engine drone, worm rumble, wind, blips) plus a few recorded clips. */
 export class Sfx {
   ctx: AudioContext | null = null;
   private master!: GainNode;
@@ -18,6 +18,7 @@ export class Sfx {
     this.master = ctx.createGain();
     this.master.gain.value = 0.5;
     this.master.connect(ctx.destination);
+    void this.load('knockout', '/sfx/knockout.m4a');
 
     // Engine: two detuned saws through a low-pass
     this.engFilter = ctx.createBiquadFilter();
@@ -90,6 +91,28 @@ export class Sfx {
     o.connect(g).connect(this.master);
     o.start(t);
     o.stop(t + dur);
+  }
+
+  private clips = new Map<string, AudioBuffer>();
+  private clipSrc = new Map<string, AudioBufferSourceNode>();
+  private async load(name: string, url: string) {
+    try {
+      const buf = await (await fetch(url)).arrayBuffer();
+      this.clips.set(name, await this.ctx!.decodeAudioData(buf));
+    } catch { /* missing or undecodable: stay silent */ }
+  }
+  /** Play a recorded clip. A clip already playing restarts instead of stacking. */
+  clip(name: string, vol = 1) {
+    const b = this.clips.get(name);
+    if (!this.ctx || this.muted || !b) return;
+    try { this.clipSrc.get(name)?.stop(); } catch { /* already ended */ }
+    const src = this.ctx.createBufferSource();
+    src.buffer = b;
+    const g = this.ctx.createGain();
+    g.gain.value = vol * 2; // master is at 0.5
+    src.connect(g).connect(this.master);
+    src.start();
+    this.clipSrc.set(name, src);
   }
 
   spice() { this.blip(880, 0.12, 'triangle', 0.08, 500); }

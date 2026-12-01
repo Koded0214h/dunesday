@@ -44,15 +44,13 @@ game.session = session;
 
 let hosts: string[] = [];
 let hostIdx = 0;
-let qrMode: 'pad' | 'play' = 'pad';
 
 async function refreshPairing() {
   if (!session.open) return;
   if (!hosts.length) hosts = await lanHosts();
   const host = hosts[hostIdx % hosts.length];
-  const url = qrMode === 'pad'
-    ? `${location.protocol}//${host}/controller.html?room=${session.room}&d=${session.id}`
-    : `${location.protocol}//${host}/?join=${session.room}`;
+  // Every phone that scans this joins as its own full screen: own camera, HUD, minimap and opponents.
+  const url = `${location.protocol}//${host}/?join=${session.room}`;
   const qr = await QRCode.toDataURL(url, { margin: 1, width: 300, color: { dark: '#1d130c', light: '#ffffff' } });
   hud.setPairing(session.room, url, qr, hosts.length > 1);
 }
@@ -115,13 +113,6 @@ session
 session.connect();
 
 // lobby controls
-hud.tabs.addEventListener('click', (e) => {
-  const b = (e.target as HTMLElement).closest('button');
-  if (!b) return;
-  qrMode = b.dataset.q === 'play' ? 'play' : 'pad';
-  hud.tabs.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
-  refreshPairing();
-});
 hud.ipNextButton.addEventListener('click', () => { hostIdx++; refreshPairing(); });
 hud.joinButton.addEventListener('click', () => {
   const code = hud.joinInput.value.trim().toUpperCase();

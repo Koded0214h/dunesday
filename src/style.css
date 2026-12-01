@@ -42,6 +42,8 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #1a120c; c
 .meter > div { flex: 1; height: 12px; border-radius: 8px; background: rgba(30,15,5,.45); overflow: hidden; outline: 1px solid rgba(255,235,210,.3); }
 .meter i { display: block; height: 100%; transform-origin: left; transition: transform .1s; }
 .water i { background: linear-gradient(90deg, #1d7fc4, var(--water)); }
+.armor i { background: linear-gradient(90deg, #8b8f99, #e8ecf2); }
+.meter.armor.low span { color: #ff7a59; animation: blink .4s infinite alternate; }
 .spice i { background: linear-gradient(90deg, #d5581a, var(--spice)); box-shadow: 0 0 12px var(--spice); }
 .meter.low span { color: #8fd3ff; animation: blink .4s infinite alternate; }
 .speed { margin-top: 10px; font-size: 16px; opacity: .9; }
@@ -71,6 +73,17 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #1a120c; c
 .tright [data-t=drift] { right: 104px; bottom: 0; }
 .tright [data-t=brake] { right: 20px; bottom: 112px; width: 64px; height: 64px; font-size: 11px; }
 @media (pointer: coarse) { .bl { bottom: calc(130px + var(--safe-b)); } }
+/* phone in landscape: the left column is taken by the steering buttons, so meters + speed sit bottom-centre */
+@media (pointer: coarse) and (max-height: 500px) {
+  .bl { left: 50%; bottom: calc(10px + var(--safe-b)); transform: translateX(-50%); width: min(280px, 34vw);
+    display: flex; flex-direction: column; }
+  .bl .speed { order: -1; margin: 0 0 2px; text-align: center; font-size: 12px; }
+  .bl .speed b { font-size: 26px; }
+  .meter { margin-top: 4px; font-size: 10px; letter-spacing: .14em; gap: 6px; }
+  .meter span { width: 44px; }
+  .meter > div { height: 7px; }
+  .mute { top: calc(12px + var(--safe-t, 0px)); bottom: auto; right: calc(132px + var(--safe-r)); }
+}
 
 /* menu */
 .menu, .results { position: absolute; inset: 0; pointer-events: auto; display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -114,9 +127,6 @@ button:active { transform: translateY(2px); }
 
 /* ---- session lobby ---- */
 .lobby { display: flex; gap: 18px; align-items: stretch; flex-wrap: wrap; justify-content: center; }
-.tabs { display: flex; gap: 6px; margin-bottom: 8px; }
-.tab { padding: 6px 10px; font-size: 10px; letter-spacing: .1em; background: rgba(255,255,255,.08); color: var(--sand); box-shadow: none; }
-.tab.on { background: var(--spice); color: var(--ink); }
 .ipnext { margin-top: 6px; padding: 4px 10px; font-size: 10px; background: transparent; color: var(--sand); box-shadow: none; opacity: .6; text-decoration: underline; }
 .players { min-width: 240px; max-width: 320px; background: rgba(25,12,5,.55); padding: 14px 16px; border-radius: 18px; border: 1px solid rgba(255,220,180,.2); display: flex; flex-direction: column; }
 .ph { font-size: 13px; letter-spacing: .3em; opacity: .75; margin-bottom: 8px; }
@@ -144,7 +154,7 @@ button:active { transform: translateY(2px); }
 .vp-lap { font-size: 14px; opacity: .85; letter-spacing: .1em; }
 .vp-bars { position: absolute; left: 10px; bottom: 10px; width: min(180px, 40%); display: grid; gap: 4px; }
 .vp-bars i { display: block; height: 6px; border-radius: 3px; transform-origin: left; }
-.vp-bars .w { background: var(--water); } .vp-bars .s { background: var(--spice); } .vp-bars .h { background: linear-gradient(90deg, #f6c27a, var(--danger)); }
+.vp-bars .w { background: var(--water); } .vp-bars .s { background: var(--spice); } .vp-bars .a { background: #e8ecf2; } .vp-bars .h { background: linear-gradient(90deg, #f6c27a, var(--danger)); }
 .vp-warn { position: absolute; top: 40px; left: 0; right: 0; text-align: center; font-family: 'Michroma', sans-serif; color: var(--danger); opacity: 0; letter-spacing: .2em; font-size: 15px; }
 .vp.danger .vp-warn { opacity: 1; animation: blink .5s infinite alternate; }
 .vp.danger { box-shadow: inset 0 0 60px rgba(255,40,20,.45); }

@@ -4,7 +4,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { World, HALF_TRACK, type Collider, mulberry32 } from './world';
-import { Car, MAX_SPICE, MAX_WATER, emptyInput, type CarInput, type CarStyle } from './car';
+import { Car, MAX_SPICE, MAX_WATER, MAX_ARMOR, KO_TIME, SHIELD_TIME, emptyInput, type CarInput, type CarStyle } from './car';
 import { Worm, type WormEvent } from './worm';
 import { Particles, TireTracks } from './fx';
 import { Hud, type Standing, type Viewport, type LobbyPlayer } from './hud';
@@ -41,7 +41,13 @@ export interface RaceSpec { laps: number; cars: RaceSpecCar[]; seed: number }
 interface RosterEntry { slot: number; name: string; device: string }
 
 interface Pickup { kind: 'spice' | 'water'; mesh: THREE.Object3D; pos: THREE.Vector3; respawn: number; spin: number }
-interface AI { lane: number; phase: number; skill: number; boostT: number }
+interface AI {
+  lane: number; phase: number; skill: number; boostT: number;
+  // human-ish imperfection (AI cars only)
+  wob?: number; wobTarget?: number; wobT?: number; // wandering steering error
+  steerOut?: number; // steering after reaction lag
+  oopsT?: number; oopsKind?: number; oopsDir?: number; // a short mistake in progress
+}
 
 export interface LocalPlayer {
   slot: number;
@@ -63,7 +69,9 @@ const SAND_DARK = new THREE.Color('#b07a45');
 const SPICE_GLOW = new THREE.Color(2.6, 1.1, 0.25); // HDR so it blooms
 const BOOST_GLOW = new THREE.Color(3.0, 1.4, 0.4);
 const WATER_GLOW = new THREE.Color(0.4, 1.4, 2.6);
-const BRAKE: CarInput = { steer: 0, throttle: 0, brake: 1, drift: false, boost: false };
+/** Held on the grid / in the lobby: brake to a stop without rolling backwards. */
+const HOLD: CarInput = { steer: 0, throttle: 0, brake: 1, drift: false, boost: false, hold: true };
+const KO_FLASH = new THREE.Color('#ffb347');
 
 export class Game {
   readonly renderer: THREE.WebGLRenderer;
@@ -95,6 +103,8 @@ export class Game {
   paused = false;
   raceTime = 0;
   private countT = 0;
+  /** Seconds until the worm goes looking for a player on its own (leader only). */
+  private wormHunger = 30;
   private lastCount = -1;
   private acc = 0;
   private firstHumanFinish = -1;
@@ -449,6 +459,11 @@ export class Game {
           this.markHunted(car);
         }
         break;
+      case 'ko': {
+        const car = this.carById.get(m.id);
+        if (car) this.onKnockout(car, (m.by && this.carById.get(m.by)) || null, m.cause === 'worm' ? 'worm' : 'ram');
+        break;
+      }
       case 'end':
         if (from === this.session?.leader) this.applyEnd();
         break;
@@ -456,6 +471,8 @@ export class Game {
         if (this.isLeader) this.startRace();
         break;
       case 'phase':
+        // the leader said GO: don't keep counting on a slower screen
+        if (m.phase === 'race' && this.phase === 'countdown' && from === this.session?.leader) this.countT = Math.min(this.countT, 0.6);
         if (m.phase === 'race' && this.phase === 'lobby') this.hud.toast('Race in progress — you\'ll join the next one', 'info');
         break;
     }
@@ -510,7 +527,7 @@ export class Game {
       this.cars.push(car);
       this.carById.set(car.id, car);
       this.scene.add(car.model.root);
-      if (sc.ai) this.ai.set(car, { lane: (rng() - 0.5) * 8, phase: rng() * 10, skill: 0.9 + rng() * 0.1, boostT: 0 });
+      if (sc.ai) this.ai.set(car, { lane: (rng() - 0.5) * 8, phase: rng() * 10, skill: 0.86 + rng() * 0.11, boostT: 0 });
     }
     for (const lp of this.locals) {
       lp.car = this.carById.get(`${this.myId}:${lp.slot}`) ?? null;
@@ -596,6 +613,7 @@ export class Game {
     this.hud.showHud(true);
     this.raceTime = 0;
     this.countT = 3.6;
+    this.wormHunger = 22 + Math.random() * 10;
     this.lastCount = -1;
     this.firstHumanFinish = -1;
     this.resultsShown = false;
@@ -744,15 +762,18 @@ export class Game {
       let inp = this.input.read(lp.source);
       // first player can always fall back to the keyboard/gamepad (handy for testing)
       if (lp.slot === 0 && lp.source.type === 'pad' && !this.input.padActive(lp.source.id)) inp = this.input.read({ type: 'local' });
-      if (!racing || lp.car.finished && this.phase !== 'results') inp = racing ? inp : BRAKE;
+      if (!racing || lp.car.finished && this.phase !== 'results') inp = racing ? inp : HOLD;
       if (this.autopilot && racing) inp = this.aiDrive(lp.car, { lane: 0, phase: 0, skill: 0.95, boostT: 0 }, dt);
       if (lp.car.finished || this.phase === 'results') inp = this.aiDrive(lp.car, { lane: 0, phase: 0, skill: 0.85, boostT: 0 }, dt); // cruise after the flag
       lp.car.input = inp;
     }
-    for (const [car, ai] of this.ai) if (car.local) car.input = racing || this.phase === 'results' ? this.aiDrive(car, ai, dt) : BRAKE;
+    for (const [car, ai] of this.ai) if (car.local) car.input = racing || this.phase === 'results' ? this.aiDrive(car, ai, dt) : HOLD;
+
+    for (const car of this.cars) if (car.local && car.koT > 0) car.input = emptyInput(); // knocked out: no control
 
     for (const car of this.cars) {
       if (!car.local) continue;
+      this.tickKnockout(car, dt, racing);
       const prevBoost = car.boosting;
       car.step(dt, this.world);
       car.resetCooldown = Math.max(0, car.resetCooldown - dt);
@@ -928,7 +949,104 @@ export class Game {
     ai.boostT -= dt;
     if (ai.boostT <= -2 && car.spice > 40 && bend < 0.2 && Math.random() < 0.02) ai.boostT = 1 + Math.random();
     if (this.worm.target === car && this.worm.state === 'tell' && Math.random() < 0.6) { throttle = 0; brake = 1; }
-    return { steer, throttle, brake, drift: false, boost: ai.boostT > 0 };
+    if (car.human) return { steer, throttle, brake, drift: false, boost: ai.boostT > 0 }; // autopilot / cruise: clean
+    return this.aiJitter(ai, dt, steer, throttle, brake, ai.boostT > 0);
+  }
+
+  /** Make an AI driver imperfect: a wandering hand, slow reactions and the odd mistake. */
+  private aiJitter(ai: AI, dt: number, steer: number, throttle: number, brake: number, boost: boolean): CarInput {
+    const sloppy = Math.max(0.2, 1.1 - ai.skill) * 5; // ~0.65 (best) .. ~1.2 (worst)
+    // 1) wandering steering error, a new target every so often
+    ai.wobT = (ai.wobT ?? 0) - dt;
+    if (ai.wobT <= 0) { ai.wobT = 0.25 + Math.random() * 0.5; ai.wobTarget = (Math.random() * 2 - 1) * 0.22 * sloppy; }
+    ai.wob = (ai.wob ?? 0) + ((ai.wobTarget ?? 0) - (ai.wob ?? 0)) * Math.min(1, 4 * dt);
+    steer += ai.wob;
+    // 2) the odd mistake: run wide, lift off, or brake too early
+    if ((ai.oopsT ?? 0) > 0) ai.oopsT! -= dt;
+    else if (this.phase === 'race' && Math.random() < dt * 0.09 * sloppy) {
+      ai.oopsT = 0.35 + Math.random() * 0.6;
+      ai.oopsKind = Math.floor(Math.random() * 3);
+      ai.oopsDir = Math.random() < 0.5 ? -1 : 1;
+    }
+    if ((ai.oopsT ?? 0) > 0) {
+      if (ai.oopsKind === 0) steer += ai.oopsDir! * 0.7; // runs wide
+      else if (ai.oopsKind === 1) { throttle = 0.2; boost = false; } // lifts
+      else { throttle = 0; brake = 0.6; } // brakes for nothing
+    }
+    // 3) reaction lag: hands follow the intended steering a beat late
+    ai.steerOut = (ai.steerOut ?? 0) + (steer - (ai.steerOut ?? 0)) * Math.min(1, (9 - sloppy * 3) * dt);
+    return { steer: Math.max(-1, Math.min(1, ai.steerOut)), throttle, brake, drift: false, boost };
+  }
+
+  // -------------------------------------------------------------------------
+  // Knockouts: ram someone hard enough to break their armour and they're out for a moment.
+  // Each screen only damages its own cars, then tells everyone ("ko" message).
+  // -------------------------------------------------------------------------
+
+  /** A closing impact between A and B (n points from A to B). Damages whichever of them is local. */
+  private ram(A: Car, B: Car, nx: number, nz: number, impact: number) {
+    if (impact < 7) return; // rubbing, not ramming
+    const aIn = A.vel.x * nx + A.vel.z * nz; // A's speed toward B
+    const bIn = -(B.vel.x * nx + B.vel.z * nz); // B's speed toward A
+    for (const [me, other, myIn, theirIn] of [[A, B, aIn, bIn], [B, A, bIn, aIn]] as const) {
+      if (!me.local || me.finished || me.hitCd > 0 || me.koT > 0 || me.shield > 0) continue;
+      // the car doing the hitting takes less of it
+      const share = Math.min(1, Math.max(0.15, (Math.max(0, theirIn) + 1) / (Math.max(0, myIn) + Math.max(0, theirIn) + 2)));
+      const dmg = (impact - 7) * 4.5 * share * (other.boosting ? 1.6 : 1);
+      me.armor -= dmg;
+      me.hitCd = 0.35;
+      me.lastHitBy = other.id;
+      const lp = this.lpOf(me);
+      if (me.armor <= 0) {
+        const away = me === A ? -1 : 1; // fly away from the other car
+        this.knockOut(me, other, nx * away, nz * away);
+      } else if (lp && dmg > 15) this.toast(lp, `ARMOR ${Math.round(me.armor)}%`, 'bad');
+    }
+  }
+
+  private knockOut(car: Car, by: Car | null, dx: number, dz: number, cause: 'ram' | 'worm' = 'ram') {
+    car.armor = 0;
+    car.koT = KO_TIME;
+    if (cause === 'ram') car.knock(new THREE.Vector3(dx, 0, dz).normalize(), 17); // the worm already threw it
+    this.netSend({ t: 'ko', id: car.id, by: by?.id ?? null, cause });
+    this.onKnockout(car, by, cause);
+  }
+
+  /** Runs on every screen when any car is knocked out. */
+  private onKnockout(car: Car, by: Car | null, cause: 'ram' | 'worm' = 'ram') {
+    this.sfx.clip('knockout');
+    for (let k = 0; k < 40; k++) {
+      const a = Math.random() * Math.PI * 2, v = 6 + Math.random() * 12;
+      this.fx.emit(car.pos.x, car.pos.y + 1, car.pos.z, Math.cos(a) * v, 4 + Math.random() * 10, Math.sin(a) * v,
+        k % 3 ? SAND : KO_FLASH, 1, 0.8 + Math.random() * 1.2, 1.1, { gravity: 12, grow: 1.2, drag: 1.5 });
+    }
+    const victim = this.lpOf(car), hitter = by && this.lpOf(by);
+    if (victim) {
+      victim.cam.shake = 1.2;
+      this.toast(victim, cause === 'worm' ? 'THE WORM GOT YOU' : by ? `KNOCKED OUT BY ${by.style.name.toUpperCase()}` : 'KNOCKED OUT', 'bad');
+      this.haptic(car, [200, 60, 300]);
+    }
+    if (hitter && by) {
+      by.score += 300;
+      this.toast(hitter, `KNOCKOUT! ${car.style.name.toUpperCase()} IS OUT`, 'good');
+      this.haptic(by, [60, 40, 60]);
+    }
+    if (!victim && !hitter) this.hud.toast(cause === 'worm' ? `The worm got ${car.style.name}` : `${by ? by.style.name : 'Someone'} knocked out ${car.style.name}`, 'info');
+  }
+
+  /** Per-step knockout bookkeeping for a car this screen simulates. */
+  private tickKnockout(car: Car, dt: number, racing: boolean) {
+    car.hitCd = Math.max(0, car.hitCd - dt);
+    car.shield = Math.max(0, car.shield - dt);
+    if (car.koT > 0) {
+      car.koT -= dt;
+      if (car.koT <= 0) {
+        car.koT = 0;
+        this.respawn(car);
+        car.armor = MAX_ARMOR;
+        car.shield = SHIELD_TIME;
+      }
+    } else if (racing && car.armor < MAX_ARMOR) car.armor = Math.min(MAX_ARMOR, car.armor + 2.5 * dt); // slow repair
   }
 
   private collide() {
@@ -937,6 +1055,7 @@ export class Game {
       for (let b = a + 1; b < cars.length; b++) {
         const A = cars[a], B = cars[b];
         if (!A.local && !B.local) continue;
+        if (A.koT > 0 || B.koT > 0 || A.shield > 0 || B.shield > 0) continue; // ghosts: no hits, no pushing
         const dx = B.pos.x - A.pos.x, dz = B.pos.z - A.pos.z, dy = B.pos.y - A.pos.y;
         const d2 = dx * dx + dz * dz;
         const r = A.radius + B.radius;
@@ -948,6 +1067,7 @@ export class Game {
         A.pos.x -= nx * overlap * shareA; A.pos.z -= nz * overlap * shareA;
         B.pos.x += nx * overlap * shareB; B.pos.z += nz * overlap * shareB;
         const rel = (B.vel.x - A.vel.x) * nx + (B.vel.z - A.vel.z) * nz;
+        if (rel < 0 && this.phase === 'race') this.ram(A, B, nx, nz, -rel);
         if (rel < 0) {
           const j = -rel * 0.8;
           A.vel.x -= nx * j * shareA; A.vel.z -= nz * j * shareA;
@@ -1021,8 +1141,17 @@ export class Game {
       const candidates = this.cars
         .filter((c) => c.heat >= 100 && c.wormImmune <= 0 && !c.finished && !this.isStale(c))
         .sort((a, b) => Number(b.human) - Number(a.human));
-      const target = candidates[0];
+      let target = candidates[0];
+      // a hungry worm doesn't wait for anyone to make noise: it picks a player, usually the leader
+      this.wormHunger -= dt;
+      if (!target && this.wormHunger <= 0) {
+        const prey = this.cars.filter((c) => c.human && !c.finished && c.koT <= 0 && c.shield <= 0 && c.wormImmune <= 0
+          && c.surface !== 'rock' && !this.isStale(c)).sort((a, b) => b.progress - a.progress);
+        target = Math.random() < 0.6 ? prey[0] : prey[Math.floor(Math.random() * prey.length)];
+        if (!target) this.wormHunger = 3; // nobody huntable right now: look again soon
+      }
       if (target) {
+        this.wormHunger = 25 + Math.random() * 15;
         if (!target.human && Math.random() < 0.5) { if (target.local) target.heat = 40; return; }
         if (this.worm.hunt(target)) {
           if (target.local) target.heat = 45;
@@ -1057,10 +1186,15 @@ export class Game {
   }
 
   private wormHit(car: Car) {
-    car.water -= 35;
     car.heat = 0;
     car.wormImmune = 3;
     const lp = this.lpOf(car);
+    if (this.phase === 'race' && !car.finished && car.koT <= 0) {
+      if (lp) { lp.cam.shake = 1.4; lp.wasHit = true; }
+      this.knockOut(car, null, 0, 0, 'worm');
+      return;
+    }
+    car.water -= 35;
     if (lp) {
       lp.cam.shake = 1.4;
       lp.wasHit = true;
@@ -1115,13 +1249,13 @@ export class Game {
 
   frame(dtRaw: number) {
     const dt = Math.min(0.1, dtRaw);
-    this.update(dt);
+    this.update(dt, Math.min(1, dtRaw)); // countdown follows the real clock even on a slow screen
     this.render(dt);
   }
 
-  private update(dt: number) {
+  private update(dt: number, clockDt = dt) {
     if (!this.paused) {
-      if (this.phase === 'countdown') this.tickCountdown(dt);
+      if (this.phase === 'countdown') this.tickCountdown(clockDt);
       this.acc += dt;
       let n = 0;
       while (this.acc >= STEP && n < 6) { this.stepSim(STEP); this.acc -= STEP; n++; }
@@ -1353,7 +1487,7 @@ export class Game {
       pos: car ? ranked.indexOf(car) + 1 : 0, total: this.cars.length,
       lap: car ? Math.max(1, Math.min(car.lap, LAPS)) : 1, laps: LAPS, time: this.raceTime,
       speed: car?.speed ?? 0, spice: car?.spice ?? 0, water: Math.max(0, car?.water ?? 0), heat: car?.heat ?? 0,
-      boosting: !!car?.boosting, danger: lp.cam.danger,
+      boosting: !!car?.boosting, danger: lp.cam.danger, armor: car?.armor ?? MAX_ARMOR, ko: (car?.koT ?? 0) > 0,
     };
   }
 

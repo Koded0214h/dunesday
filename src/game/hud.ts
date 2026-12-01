@@ -10,7 +10,7 @@ export const fmtTime = (s: number) => {
 export interface HudState {
   pos: number; total: number; lap: number; laps: number; time: number;
   speed: number; spice: number; water: number; heat: number;
-  boosting: boolean; danger: number;
+  boosting: boolean; danger: number; armor: number; ko: boolean;
 }
 
 export interface Standing { name: string; color: string; time: number | null; estimate: boolean; mine: boolean; score: number | null; racing: boolean }
@@ -26,7 +26,7 @@ class Panel {
     this.el.className = 'vp';
     this.el.innerHTML = `
       <div class="vp-top"><b class="vp-name"></b><span class="vp-pos"></span><span class="vp-lap"></span></div>
-      <div class="vp-bars"><i class="w"></i><i class="s"></i><i class="h"></i></div>
+      <div class="vp-bars"><i class="w"></i><i class="s"></i><i class="a"></i><i class="h"></i></div>
       <div class="vp-warn">WORM SIGN</div>
       <div class="vp-toast"></div>`;
     parent.appendChild(this.el);
@@ -43,7 +43,8 @@ class Panel {
     const bars = this.el.querySelectorAll<HTMLElement>('.vp-bars i');
     bars[0].style.transform = `scaleX(${s.water / 100})`;
     bars[1].style.transform = `scaleX(${s.spice / 100})`;
-    bars[2].style.transform = `scaleX(${s.heat / 100})`;
+    bars[2].style.transform = `scaleX(${Math.max(0, s.armor) / 100})`;
+    bars[3].style.transform = `scaleX(${s.heat / 100})`;
     this.el.classList.toggle('danger', s.danger > 0.05);
   }
   toast(text: string, kind: string) {
@@ -88,6 +89,7 @@ export class Hud {
         <div class="bl">
           <div class="meter water"><span>WATER</span><div><i></i></div></div>
           <div class="meter spice"><span>SPICE</span><div><i></i></div></div>
+          <div class="meter armor"><span>ARMOR</span><div><i></i></div></div>
           <div class="speed"><b>0</b> km/h</div>
         </div>
         <div class="toast"></div>
@@ -112,7 +114,7 @@ export class Hud {
           <div class="pair">
             <div class="qr"><img alt="" /></div>
             <div class="pair-info">
-              <div class="tabs"><button class="tab on" data-q="pad">PHONE AS CONTROLLER</button><button class="tab" data-q="play">PLAY ON OWN PHONE</button></div>
+              <div class="step">Scan to race on your phone</div>
               <div class="step">Session code</div>
               <div class="code">····</div>
               <div class="url"></div>
@@ -131,7 +133,7 @@ export class Hud {
         <button class="go">START RACE</button>
         <div class="waithost hidden">Waiting for the host to start…</div>
         <div class="help">
-          <span><b>Phone</b> wheel · pedals · NOS</span>
+          <span><b>Phone</b> scan the code · tilt or tap to steer</span>
           <span><b>Keys</b> WASD · Space drift · Shift boost · R reset</span>
           <span><b>Pad</b> stick · RT gas · RB drift · X boost</span>
         </div>
@@ -148,11 +150,11 @@ export class Hud {
     const q = <T extends HTMLElement>(s: string) => parent.querySelector(s) as T;
     for (const [k, s] of Object.entries({
       hud: '.hud', pn: '.pn', ps: '.ps', pt: '.pt', ln: '.ln', lt: '.lt', time: '.time', heat: '.heat-bar i', heatBox: '.heat',
-      warn: '.warn', water: '.water i', spice: '.spice i', speed: '.speed b', toast: '.toast', count: '.count',
+      warn: '.warn', water: '.water i', spice: '.spice i', armor: '.armor i', speed: '.speed b', toast: '.toast', count: '.count',
       vignette: '.vignette', menu: '.menu', code: '.code', url: '.url', qr: '.qr img', results: '.results',
       list: '.results ol', touch: '.touch', go: '.go', again: '.again', mute: '.mute', plist: '.plist', pcount: '.pcount',
       waithost: '.waithost', waithost2: '.waithost2', joincode: '.joincode', joinbtn: '.joinbtn', ipnext: '.ipnext',
-      panels: '.panels', soundhint: '.soundhint', tiltToggle: '.tilt-toggle', minimap: '.minimap', tabs: '.tabs',
+      panels: '.panels', soundhint: '.soundhint', tiltToggle: '.tilt-toggle', minimap: '.minimap',
     })) this.el[k] = q(s);
     this.mini = q<HTMLCanvasElement>('.minimap').getContext('2d')!;
     this.linesCv = q<HTMLCanvasElement>('.speedlines');
@@ -167,7 +169,6 @@ export class Hud {
   get joinInput() { return this.el.joincode as HTMLInputElement; }
   get ipNextButton() { return this.el.ipnext; }
   get tiltToggle() { return this.el.tiltToggle; }
-  get tabs() { return this.el.tabs; }
 
   showMenu(v: boolean) { this.el.menu.classList.toggle('hidden', !v); }
   showHud(v: boolean) { this.el.hud.classList.toggle('hidden', !v); }
@@ -237,6 +238,8 @@ export class Hud {
     this.el.speed.textContent = String(Math.round(s.speed * 3.6));
     this.el.water.style.transform = `scaleX(${s.water / 100})`;
     this.el.spice.style.transform = `scaleX(${s.spice / 100})`;
+    this.el.armor.style.transform = `scaleX(${Math.max(0, s.armor) / 100})`;
+    this.el.armor.parentElement!.parentElement!.classList.toggle('low', s.armor < 35);
     this.el.heat.style.transform = `scaleX(${s.heat / 100})`;
     this.el.heatBox.classList.toggle('hot', s.heat > 70);
     this.el.water.parentElement!.parentElement!.classList.toggle('low', s.water < 30);
