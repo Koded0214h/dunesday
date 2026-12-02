@@ -1,11 +1,10 @@
 /**
- * Accounts + power-up stock (lobby). Talks to server/api.ts.
- * Power-ups are free to claim (up to a cap) and kept on the account; a race spends them.
+ * Accounts (lobby): sign in so your name follows you. Talks to server/api.ts.
+ * Power-ups are the heroes' own abilities, charged during each race, so nothing is stored here.
  */
 import { escapeHtml } from './game/hud';
 
-export interface Me { user: { id: number; username: string } | null; inventory: Record<string, number> }
-export interface ShopItem { id: string; name: string; blurb: string }
+export interface Me { user: { id: number; username: string } | null }
 
 async function api<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
   const r = await fetch(`/api${path}`, {
@@ -19,9 +18,7 @@ async function api<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pro
 }
 
 export class Account {
-  me: Me = { user: null, inventory: {} };
-  items: ShopItem[] = [];
-  private max = 9;
+  me: Me = { user: null };
   private chip: HTMLElement;
   private modal: HTMLElement;
   /** Called when the signed-in user changes (to use their name in the game). */
@@ -43,10 +40,7 @@ export class Account {
 
   async refresh() {
     try {
-      const [me, shop] = await Promise.all([api<Me>('GET', '/me'), api<{ items: ShopItem[]; max: number }>('GET', '/shop')]);
-      this.items = shop.items;
-      this.max = shop.max;
-      this.set(me);
+      this.set(await api<Me>('GET', '/me'));
     } catch { /* offline: play without an account */ }
   }
 
@@ -58,17 +52,13 @@ export class Account {
 
   private renderChip() {
     const u = this.me.user;
-    const owned = Object.values(this.me.inventory).reduce((a, b) => a + b, 0);
     this.chip.innerHTML = u
       ? `<span class="who">◆ ${escapeHtml(u.username)}</span>
-         <button class="ghost small" data-a="shop">POWER-UPS${owned ? ` <b>${owned}</b>` : ''}</button>
          <button class="ghost small" data-a="out">SIGN OUT</button>`
-      : `<button class="ghost small" data-a="in">SIGN IN</button><button class="ghost small" data-a="shop">POWER-UPS</button>`;
+      : `<button class="ghost small" data-a="in">SIGN IN</button>`;
     this.chip.querySelectorAll<HTMLElement>('button').forEach((b) => b.addEventListener('click', () => {
-      const a = b.dataset.a;
-      if (a === 'in') this.openAuth('login');
-      else if (a === 'out') void this.signOut();
-      else this.openShop();
+      if (b.dataset.a === 'in') this.openAuth('login');
+      else void this.signOut();
     }));
   }
 
@@ -104,7 +94,7 @@ export class Account {
         const me = await api<Me>('POST', login ? '/auth/login' : '/auth/register', { username: fd.get('username'), password: fd.get('password') });
         this.set(me);
         this.toast(login ? `Welcome back, ${me.user!.username}` : `Welcome, ${me.user!.username}`, 'good');
-        if (note) this.openShop(); else this.close();
+        this.close();
       } catch (err) {
         form.querySelector('.err')!.textContent = (err as Error).message;
         btn.disabled = false;
@@ -114,51 +104,7 @@ export class Account {
 
   private async signOut() {
     try { await api('POST', '/auth/logout', {}); } catch { /* ignore */ }
-    this.set({ user: null, inventory: {} });
+    this.set({ user: null });
     this.toast('Signed out', 'info');
-  }
-
-  // ---- power-up stock ----------------------------------------------------------------------------
-  openShop() {
-    if (!this.me.user) { this.openAuth('login', 'Sign in to collect power-ups — they stay on your account.'); return; }
-    const inv = this.me.inventory;
-    this.open(`
-      <h3>POWER-UPS</h3>
-      <p class="note">Free. Claim up to ${this.max} of each; in a race, tap one (or press 1–5) to use it — once per race each.</p>
-      <ul class="shop">${this.items.map((it, k) => `
-        <li><div><b><kbd>${k + 1}</kbd> ${escapeHtml(it.name)}</b><span>${escapeHtml(it.blurb)}</span></div>
-          <em class="own">${inv[it.id] ? `×${inv[it.id]}` : ''}</em>
-          <button data-id="${it.id}" ${(inv[it.id] ?? 0) >= this.max ? 'disabled' : ''}>${(inv[it.id] ?? 0) >= this.max ? 'FULL' : 'CLAIM'}</button></li>`).join('')}
-      </ul>
-      <p class="status"></p>`);
-    this.modal.querySelectorAll<HTMLButtonElement>('.shop button').forEach((b) => b.addEventListener('click', () => void this.claim(b.dataset.id!)));
-  }
-
-  private status(text: string, bad = false) {
-    const s = this.modal.querySelector<HTMLElement>('.status');
-    if (s) { s.textContent = text; s.classList.toggle('bad', bad); }
-  }
-
-  private async claim(item: string) {
-    try {
-      const r = await api<{ inventory: Record<string, number> }>('POST', '/shop/claim', { item });
-      this.set({ ...this.me, inventory: r.inventory });
-      this.openShop();
-      this.status(`${this.items.find((i) => i.id === item)?.name ?? item} ×${r.inventory[item]}`);
-    } catch (e) {
-      this.status((e as Error).message, true);
-    }
-  }
-
-  /** Spend one charge (called by the race). Resolves true if the server agreed. */
-  async use(item: string): Promise<boolean> {
-    if (!this.me.user || !(this.me.inventory[item] > 0)) return false;
-    try {
-      const r = await api<{ inventory: Record<string, number> }>('POST', '/inventory/use', { item });
-      this.set({ ...this.me, inventory: r.inventory });
-      return true;
-    } catch {
-      return false;
-    }
   }
 }

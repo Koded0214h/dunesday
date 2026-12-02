@@ -14,6 +14,8 @@ export class ChaseCam {
   private fov = 64;
   shake = 0;
   danger = 0;
+  /** 0..1: pull back and up during the Maker Trial so the incoming worm stays in shot. */
+  trial = 0;
   private orbitT = Math.random() * 10;
 
   snap() { this.init = false; }
@@ -33,8 +35,9 @@ export class ChaseCam {
       look = new THREE.Vector3(car.pos.x, car.pos.y + 1.4, car.pos.z);
       rate = 2;
     } else {
-      const h = camHeight(car);
-      const dist = 6.6 + Math.min(sp, 55) * 0.035;
+      const riding = car.ride > 0; // on a sandworm: pull back and up to see the whole beast
+      const h = camHeight(car) + (riding ? 8.5 : 0) + this.trial * 3.5;
+      const dist = 6.6 + Math.min(sp, 55) * 0.035 + (riding ? 2.5 : 0) + this.trial * 4;
       const height = h * 0.85 + (car.grounded ? 0 : 0.8);
       const sw = mode === 'swoop' ? swoopK : 0;
       const ang = sw * Math.PI * 1.1;
@@ -43,7 +46,7 @@ export class ChaseCam {
       look = new THREE.Vector3(car.pos.x + f.x * 6, car.pos.y + 1.5 + (h - 3) * 0.4, car.pos.z + f.z * 6);
       rate = 7;
     }
-    const fovTarget = mode === 'orbit' ? 55 : 64 + Math.min(sp, 60) * 0.22 + (car.boosting ? 10 : 0);
+    const fovTarget = mode === 'orbit' ? 55 : 64 + Math.min(sp, 60) * 0.22 + (car.boosting ? 10 : 0) + this.trial * 6;
     this.aim(dt, desired, look, rate, world, fovTarget, car.boosting && mode === 'chase' ? 0.05 : 0);
   }
 

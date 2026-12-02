@@ -31,35 +31,48 @@ export const smoothstep = (a: number, b: number, x: number) => {
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
 
 // ---------------------------------------------------------------------------
-// Circuit: "The Arrakeen Run" — from the spaceport out into the deep desert and back
+// Circuit: "The Arrakeen Run" — from the spaceport out into the deep desert and back.
+// The hard parts: the False Wall switchbacks, the boulder slalom in the Broken Land, the ramps and
+// razor ridge of Habbanya out in the rim mountains, the Red Chasm jump, and the Shield Wall chicanes.
 // ---------------------------------------------------------------------------
 
 /** Control points. `w` = half width there (default HALF_TRACK). */
 const CPS: { x: number; z: number; w?: number }[] = [
   { x: -40, z: 300, w: 13 }, // 0  start / finish
   { x: 60, z: 302, w: 13 },
-  { x: 150, z: 290 },
-  { x: 225, z: 250 },
-  { x: 265, z: 190 }, // 4  climbing the Great Dune
-  { x: 285, z: 120 }, // 5  the Leap
-  { x: 296, z: 40, w: 13 },
-  { x: 300, z: -40 },
-  { x: 285, z: -110 }, // 8  worm graveyard
-  { x: 255, z: -175 },
-  { x: 228, z: -240, w: 13 }, // 10 mesa hairpin
-  { x: 180, z: -292, w: 14 },
+  { x: 150, z: 292 },
+  { x: 222, z: 266 },
+  { x: 300, z: 272 }, // 4  False Wall switchbacks: up the face of the Great Dune
+  { x: 350, z: 246, w: 13 }, // 5  hairpin
+  { x: 324, z: 208 },
+  { x: 258, z: 206 },
+  { x: 222, z: 178, w: 13 }, // 8  hairpin
+  { x: 252, z: 146 },
+  { x: 312, z: 140 }, // 10 the summit
+  { x: 328, z: 92 }, // 11 the Leap
+  { x: 312, z: 20, w: 13 },
+  { x: 300, z: -45 },
+  { x: 285, z: -110 }, // 14 the Broken Land: worm graveyard and boulder slalom
+  { x: 332, z: -148 }, // 15 Habbanya Ridge: out into the rim mountains
+  { x: 376, z: -196, w: 11 },
+  { x: 382, z: -252, w: 9 },
+  { x: 344, z: -300, w: 8 }, // 18 the razor ridge
+  { x: 285, z: -322, w: 10 }, // 19 the Red Chasm
+  { x: 228, z: -312, w: 13 },
+  { x: 176, z: -298, w: 14 }, // 21 Sietch Tabr
   { x: 120, z: -296, w: 13 },
-  { x: 80, z: -252, w: 10 }, // 13 red canyon
-  { x: 30, z: -214, w: 9.5 },
-  { x: -20, z: -232, w: 9.5 },
-  { x: -70, z: -205, w: 10 },
-  { x: -130, z: -170 },
-  { x: -200, z: -150, w: 13 }, // 18 spice flats
+  { x: 86, z: -258, w: 9 }, // 23 Shield Wall Pass: the chicanes
+  { x: 44, z: -218, w: 8.5 },
+  { x: 0, z: -250, w: 8.5 },
+  { x: -42, z: -216, w: 8.5 },
+  { x: -82, z: -238, w: 9.5 },
+  { x: -130, z: -178 },
+  { x: -200, z: -150, w: 13 }, // 29 spice flats
   { x: -265, z: -110, w: 13 },
   { x: -300, z: -40 },
-  { x: -306, z: 40 }, // 21 the whoops
+  { x: -306, z: 40 }, // 32 the whoops
   { x: -300, z: 120 },
-  { x: -280, z: 190 }, // 23 ruins bend
+  { x: -280, z: 190 }, // 34 ruins bend
   { x: -235, z: 258, w: 13 },
   { x: -160, z: 298, w: 13 },
 ];
@@ -67,37 +80,50 @@ const CPS: { x: number; z: number; w?: number }[] = [
 export interface Section {
   a: number; b: number; // control-point positions (fractional, may wrap)
   name: string;
+  tip?: string; // banner subtitle
   rock?: number; // rock style if this section is safe ground
   walls?: boolean;
+  gauntlet?: boolean; // a hard stretch: get through it without a scrape and the Fremen notice
+  rough?: number; // how much of the raw terrain the road keeps (0 = smoothed flat)
+  ridge?: number; // metres the road is raised along a knife-edge ridge
 }
 
 export const SECTIONS: Section[] = [
-  { a: 24.6, b: 1.3, name: 'ARRAKEEN SPACEPORT', rock: 1 },
-  { a: 2, b: 6.4, name: 'THE MINOR ERG' },
-  { a: 6.7, b: 9.4, name: 'THE BROKEN LAND', rock: 2 },
-  { a: 9.6, b: 12.6, name: 'SIETCH TABR' },
-  { a: 12.8, b: 16.5, name: 'SHIELD WALL PASS', rock: 3, walls: true },
-  { a: 16.8, b: 20.1, name: 'THE BLED' },
-  { a: 20.2, b: 22.5, name: 'TANZEROUFT' },
-  { a: 22.7, b: 24.5, name: 'OLD TESTING STATION', rock: 1 },
+  { a: 35.6, b: 1.3, name: 'ARRAKEEN SPACEPORT', rock: 1 },
+  { a: 2, b: 3.7, name: 'THE MINOR ERG' },
+  { a: 3.8, b: 11.9, name: 'THE FALSE WALL', tip: 'SWITCHBACKS · THEN THE LEAP', gauntlet: true },
+  { a: 12.2, b: 15.0, name: 'THE BROKEN LAND', tip: 'ROCK · MIND THE BOULDERS', rock: 2, gauntlet: true },
+  { a: 15.1, b: 18.95, name: 'HABBANYA RIDGE', tip: 'RAMPS · STAY ON THE RIDGE', rough: 0.3, gauntlet: true },
+  { a: 19.0, b: 20.5, name: 'THE RED CHASM', tip: 'FULL SPEED · JUMP IT', rock: 3, walls: true },
+  { a: 20.6, b: 22.6, name: 'SIETCH TABR' },
+  { a: 22.8, b: 27.6, name: 'SHIELD WALL PASS', tip: 'CHICANES · BRAKE OR BOUNCE', rock: 3, walls: true, gauntlet: true },
+  { a: 27.8, b: 31.1, name: 'THE BLED' },
+  { a: 31.2, b: 33.5, name: 'TANZEROUFT' },
+  { a: 33.7, b: 35.5, name: 'OLD TESTING STATION', rock: 1 },
 ];
 
 /** Bumps added to the road profile after smoothing. `at` is a control-point position. */
 const KICKERS = [
-  { at: 4.88, h: 3.6, len: 34 }, // the Leap: off the crest of the Great Dune
-  { at: 24.55, h: 2.4, len: 26 }, // through the ruined gate
+  { at: 11.35, h: 4.2, len: 38 }, // the Leap: off the summit of the Great Dune
+  { at: 15.6, h: 3.4, len: 30 }, // Habbanya ramps: spaced so each lands on the level, not into the next slope
+  { at: 16.9, h: 3.8, len: 32 },
+  { at: 35.55, h: 2.4, len: 26 }, // through the ruined gate
 ];
-const WHOOPS = { at: 20.75, count: 4, h: 1.35, len: 13, gap: 19 };
+const WHOOPS = { at: 31.75, count: 4, h: 1.35, len: 13, gap: 19 };
+/** The razor ridge: the road rides a raised spine with steep falls either side. */
+const RIDGE = { a: 18.1, b: 18.8, h: 6 };
+/** The Red Chasm: a lip, then a gap in the canyon floor. Fall in and you're out. */
+export const CHASM = { at: 19.5, gap: 24, depth: 11, lip: 3.2, lipLen: 18 };
 
 export interface BoostPad { i: number; lat: number; len: number; w: number }
 const PADS = [
-  { at: 0.55, lat: 0 }, { at: 4.15, lat: -3 }, { at: 12.45, lat: 3 },
-  { at: 16.45, lat: 0 }, { at: 18.2, lat: -5 }, { at: 19.3, lat: 5 },
+  { at: 0.55, lat: 0 }, { at: 10.45, lat: 0 }, { at: 19.1, lat: 0 },
+  { at: 22.45, lat: 3 }, { at: 27.6, lat: 0 }, { at: 29.2, lat: -5 }, { at: 30.3, lat: 5 },
 ];
 
 export interface Geyser { x: number; z: number; i: number; lat: number; phase: number; period: number }
 const GEYSERS = [
-  { at: 17.6, lat: -5 }, { at: 18.65, lat: 6 }, { at: 19.6, lat: -2 }, { at: 18.1, lat: 26 }, { at: 19.1, lat: -30 },
+  { at: 28.6, lat: -5 }, { at: 29.65, lat: 6 }, { at: 30.6, lat: -2 }, { at: 29.1, lat: 26 }, { at: 30.1, lat: -30 },
 ];
 
 export class Track {
@@ -110,6 +136,9 @@ export class Track {
   readonly wall: boolean[] = [];
   readonly wallAmt: number[] = []; // 0..1, eased in/out around canyon entrances
   readonly cpIndex: number[] = []; // sample index of each control point
+  readonly shoulder: number[] = []; // metres over which the road blends back into the dunes
+  readonly pit: boolean[] = []; // the floor of the Red Chasm
+  chasm = { lip: 0, a: 0, b: 0, floor: 0 }; // sample indices: lip top, gap start/end; floor height
   readonly length: number;
   readonly N: number;
   private hash = new Map<number, number[]>();
@@ -166,16 +195,47 @@ export class Track {
     // Road profile: the dunes, smoothed so it rolls rather than jolts, then the set pieces.
     let h = raw.slice();
     h = this.smoothArray(h, 5, 12);
+    // rough stretches keep some of the terrain's bumps (smoothed a touch so they roll, not spike)
+    const rough = new Array(this.N).fill(0);
+    for (let i = 0; i < this.N; i++) { const sec = this.section[i] >= 0 ? SECTIONS[this.section[i]] : null; rough[i] = sec?.rough ?? 0; }
+    this.smoothArray(rough, 2, 8);
+    const bumps = raw.map((r, i) => (r - h[i]) * rough[i]);
+    this.smoothArray(bumps, 1, 2);
     for (let i = 0; i < this.N; i++) {
       const sec = this.section[i] >= 0 ? SECTIONS[this.section[i]] : null;
-      let y = h[i] * 0.82 - 1;
+      let y = h[i] * 0.82 - 1 + bumps[i] * 0.82;
       if (sec?.walls) y -= 1.5;
       this.pts[i].y = y;
     }
     // re-smooth across section borders
     const ys = this.smoothArray(this.pts.map((p) => p.y), 3, 8);
     for (let i = 0; i < this.N; i++) this.pts[i].y = ys[i];
+    // the razor ridge: raised on a spine, with steep falls either side
+    for (let i = 0; i < this.N; i++) this.shoulder.push(SHOULDER);
+    {
+      const a = this.cpToSample(RIDGE.a), b = this.cpToSample(RIDGE.b), n = (b - a + this.N) % this.N;
+      for (let j = -12; j <= n + 12; j++) {
+        const u = j < 0 ? 1 + j / 12 : j > n ? 1 - (j - n) / 12 : 1;
+        const e = smoothstep(0, 1, u);
+        const i = this.wrap(a + j);
+        this.pts[i].y += RIDGE.h * e;
+        this.shoulder[i] = SHOULDER + (9 - SHOULDER) * e;
+      }
+    }
     for (const k of KICKERS) this.addKicker(this.cpToSample(k.at), k.h, k.len);
+    // the Red Chasm: a lip, then the floor drops away for `gap` metres
+    {
+      const lipEnd = this.cpToSample(CHASM.at);
+      this.addKicker(lipEnd, CHASM.lip, CHASM.lipLen);
+      const n = Math.round(CHASM.gap / 2);
+      const a = this.wrap(lipEnd + 1), b = this.wrap(lipEnd + n);
+      const base = this.pts[this.wrap(lipEnd - Math.round(CHASM.lipLen / 2) - 1)].y;
+      const land = this.pts[this.wrap(b + 1)].y;
+      for (let j = 1; j <= n; j++) this.pts[this.wrap(lipEnd + j)].y = Math.min(base, land) - CHASM.depth;
+      for (let i = 0; i < this.N; i++) this.pit.push(false);
+      for (let j = 2; j < n; j++) this.pit[this.wrap(lipEnd + j)] = true;
+      this.chasm = { lip: lipEnd, a, b, floor: Math.min(base, land) - CHASM.depth };
+    }
     for (let n = 0; n < WHOOPS.count; n++) {
       const s0 = this.cpToSample(WHOOPS.at) + Math.round((n * WHOOPS.gap) / 2);
       for (let j = 0; j < WHOOPS.len / 2; j++) {
@@ -414,9 +474,10 @@ export class World {
         if (pr) {
           const hw = pr.halfW;
           const road = pr.y + pr.bank * clamp(pr.lateral, -hw, hw);
-          const tt = smoothstep(hw - 1, hw + SHOULDER, pr.dist);
-          // berms: the shoulders rise slightly before giving way to the dunes
-          const berm = Math.sin(Math.PI * smoothstep(hw, hw + SHOULDER, pr.dist)) * 1.3;
+          const sh = t.shoulder[pr.i];
+          const tt = smoothstep(hw - 1, hw + sh, pr.dist);
+          // berms: the shoulders rise slightly before giving way to the dunes (not on the ridge)
+          const berm = Math.sin(Math.PI * smoothstep(hw, hw + sh, pr.dist)) * 1.3 * smoothstep(9, 24, sh);
           const open = road * (1 - tt) + h * tt + berm;
           const amt = t.wallAmt[pr.i];
           if (amt > 0.001) {

@@ -24,7 +24,7 @@ export interface NetState {
   boosting: boolean; drifting: boolean; grounded: boolean; stunned: boolean;
   lap: number; idx: number; finished: boolean; finishTime: number;
   heat: number; water: number; spice: number; at: number;
-  ko: boolean; shield: boolean; immune: boolean;
+  ko: boolean; shield: boolean; immune: boolean; riding: boolean;
 }
 
 const GRAVITY = 24; // heavier than real life — snappier jumps
@@ -42,6 +42,24 @@ export const SPICE_REGEN_DELAY = 1.5;
 export const MAX_ARMOR = 100;
 export const KO_TIME = 2.2; // seconds out of action before the respawn
 export const SHIELD_TIME = 3; // can't be knocked out again right after a respawn
+export const RIDE_TIME = 12; // seconds on a sandworm after drinking the Water of Life
+/** A sandworm glides over any sand at the same speed. */
+const RIDE_SURF = { top: 58, grip: 7, drag: 0.04 };
+
+/** Hero ability state. Timers (seconds) count down on every screen; effects only matter on the owner's. */
+export interface AbilityState {
+  charge: number; // 0..1, full = ready
+  guard: number; // blocks every hit and knockout
+  phase: number; // intangible: no collisions, nothing touches it
+  aura: number; // lightning: zaps cars that touch it
+  reflect: number; // hits bounce back at whoever threw them
+  rage: number; // unstoppable: immune, rams hit three times as hard, faster
+  bash: number; // charging shield: knocks over whatever it touches
+  speed: number; // faster top speed
+  slow: number; // slowed (smoke, stings)
+  grip: number; // can't be stunned or knocked about
+}
+export const emptyAbility = (): AbilityState => ({ charge: 0, guard: 0, phase: 0, aura: 0, reflect: 0, rage: 0, bash: 0, speed: 0, slow: 0, grip: 0 });
 
 const _f = new THREE.Vector3();
 const _r = new THREE.Vector3();
@@ -74,11 +92,13 @@ export class Car {
   armor = MAX_ARMOR;
   koT = 0; // > 0 while knocked out (counts down to the respawn)
   shield = 0; // > 0 while protected after a respawn
-  // power-ups (cars are rebuilt every race, so these reset on their own)
-  armorMax = MAX_ARMOR; // Plasteel Plating raises it
-  powerShield = false; // Shield Generator: absorbs the next knockout
-  stillsuit = false; // Stillsuit: no water loss
-  readonly usedPowerups = new Set<string>(); // each type once per race
+  armorMax = MAX_ARMOR;
+  // hero abilities + worm riding (cars are rebuilt every race, so these reset on their own)
+  readonly ab: AbilityState = emptyAbility();
+  ride = 0; // seconds left riding a sandworm
+  honour = 0; // Fremen honour toward the Maker Trial (real players only)
+  lastAir = 0; // airtime of the jump in progress (for honour on landing)
+  rideStartAt = -1e9; // performance.now() when a ride began (remote cars)
   hitCd = 0; // short gap between counted hits
   lastHitBy: string | null = null;
 
@@ -166,8 +186,11 @@ export class Car {
 
   /** Worm hit / big impact. */
   knock(dir: THREE.Vector3, power: number) {
-    this.vel.x += dir.x * power;
-    this.vel.z += dir.z * power;
+    const firm = this.ab.grip > 0 || this.ride > 0; // iron grip / riding a worm: barely moves
+    const k = firm ? 0.25 : 1;
+    this.vel.x += dir.x * power * k;
+    this.vel.z += dir.z * power * k;
+    if (firm) return;
     this.vy = Math.max(this.vy, power * 0.9);
     this.grounded = false;
     this.stunned = 1.8;
@@ -196,7 +219,9 @@ export class Car {
     const inp = this.input;
     const ground = this.groundAt(world, this.pos.x, this.pos.z);
     this.surface = world.surfaceAt(this.pos.x, this.pos.z);
-    const surf = SURFACE[this.surface];
+    const riding = this.ride > 0;
+    if (riding) { this.stunned = 0; this.dehydrated = 0; }
+    const surf = riding ? RIDE_SURF : SURFACE[this.surface];
     const control = this.stunned > 0 || this.dehydrated > 0 ? 0 : 1;
     if (this.stunned > 0) this.stunned -= dt;
     if (this.dehydrated > 0) this.dehydrated -= dt;
@@ -207,18 +232,20 @@ export class Car {
     let vl = this.vel.x * _r.x + this.vel.z * _r.z;
 
     // Boost
-    const wantsBoost = inp.boost && this.spice > 0 && control > 0;
+    const wantsBoost = inp.boost && this.spice > 0 && control > 0 && !riding;
     this.boosting = wantsBoost || this.miniBoost > 0;
     if (wantsBoost) this.spice = Math.max(0, this.spice - (SPICE_BURN / this.k.boost) * dt);
     if (this.miniBoost > 0) this.miniBoost -= dt;
-    const top = surf.top * this.topMul * this.k.top + (this.boosting ? BOOST_EXTRA * this.k.boost : 0);
+    const surge = this.ab.speed > 0 || this.ab.rage > 0 ? 1.18 : 1;
+    const drag = this.ab.slow > 0 ? 0.62 : 1;
+    const top = (surf.top * this.topMul * this.k.top + (this.boosting ? BOOST_EXTRA * this.k.boost : 0)) * surge * drag;
 
     const nearGround = this.pos.y - ground < 0.6;
     if (nearGround) {
       // Engine / brake
       const throttle = inp.throttle * control;
       const brake = inp.brake * control;
-      const accel = 24 * this.k.accel * (1 - Math.max(0, vf) / top) + (this.boosting ? 20 : 0);
+      const accel = (riding ? 34 : 24) * this.k.accel * (1 - Math.max(0, vf) / top) + (this.boosting ? 20 : 0);
       if (throttle > 0) vf += throttle * Math.max(accel, this.boosting ? 6 : -10) * dt;
       if (vf > top) vf += (top - vf) * Math.min(1, 1.5 * dt); // ease down after boost
       if (brake > 0) {
@@ -284,8 +311,11 @@ export class Car {
         this.landingKick = Math.min(1, impact / 20);
         if (impact < 16 && this.stunned <= 0) this.miniBoost = Math.max(this.miniBoost, 0.5); // clean landing
       }
+      const landing = !this.grounded;
       this.pos.y = newGround;
-      this.vy = Math.min(slopeVy, 18); // follow terrain; launching happens when it falls away
+      // follow terrain; launching happens when it falls away. Touching down onto higher ground (a lip,
+      // a wall) must not fling the car upward, so the first contact takes almost no upward speed.
+      this.vy = Math.min(slopeVy, landing ? 2 : 18);
       this.grounded = true;
       this.airTime = 0;
     } else if (this.pos.y - newGround > 0.25) {
@@ -335,11 +365,14 @@ export class Car {
     this.spice = n.spice;
     this.koT = n.ko ? Math.max(this.koT, 0.1) : 0;
     this.shield = n.shield ? Math.max(this.shield, 0.1) : 0;
-    this.wormImmune = n.immune ? Math.max(this.wormImmune, 0.3) : 0; // decoy / respawn grace on the owner's screen
+    this.wormImmune = n.immune ? Math.max(this.wormImmune, 0.3) : 0; // respawn grace on the owner's screen
+    // the owner's flag is the truth, except right after the 'ride' message (a snapshot sent just before it may still arrive)
+    if (n.riding) this.ride = Math.max(this.ride, 0.6);
+    else if (this.ride > 0.05 && performance.now() - this.rideStartAt > 800) this.ride = 0.01;
   }
 
   snapshot(): (number | string)[] {
-    const flags = (this.boosting ? 1 : 0) | (this.drifting ? 2 : 0) | (this.grounded ? 4 : 0) | (this.finished ? 8 : 0) | (this.stunned > 0 ? 16 : 0) | (this.koT > 0 ? 32 : 0) | (this.shield > 0 ? 64 : 0) | (this.wormImmune > 0 ? 128 : 0);
+    const flags = (this.boosting ? 1 : 0) | (this.drifting ? 2 : 0) | (this.grounded ? 4 : 0) | (this.finished ? 8 : 0) | (this.stunned > 0 ? 16 : 0) | (this.koT > 0 ? 32 : 0) | (this.shield > 0 ? 64 : 0) | (this.wormImmune > 0 ? 128 : 0) | (this.ride > 0 ? 256 : 0);
     const r = (v: number, p = 100) => Math.round(v * p) / p;
     return [this.id, r(this.pos.x), r(this.pos.y), r(this.pos.z), r(this.vel.x), r(this.vy), r(this.vel.z),
       r(this.yaw, 1000), r(this.yawRate, 1000), r(this.input.steer), flags, this.lap, this.idx,
@@ -353,7 +386,7 @@ export class Car {
       s: {
         x: a[1] as number, y: a[2] as number, z: a[3] as number, vx: a[4] as number, vy: a[5] as number, vz: a[6] as number,
         yaw: a[7] as number, yawRate: a[8] as number, steer: a[9] as number,
-        boosting: !!(f & 1), drifting: !!(f & 2), grounded: !!(f & 4), finished: !!(f & 8), stunned: !!(f & 16), ko: !!(f & 32), shield: !!(f & 64), immune: !!(f & 128),
+        boosting: !!(f & 1), drifting: !!(f & 2), grounded: !!(f & 4), finished: !!(f & 8), stunned: !!(f & 16), ko: !!(f & 32), shield: !!(f & 64), immune: !!(f & 128), riding: !!(f & 256),
         lap: a[11] as number, idx: a[12] as number, finishTime: a[13] as number,
         heat: a[14] as number, water: a[15] as number, spice: a[16] as number, at: performance.now(),
       },

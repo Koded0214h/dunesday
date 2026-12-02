@@ -1,0 +1,208 @@
+import * as THREE from 'three';
+import type { Car } from './car';
+import type { World } from './world';
+import type { Particles } from './fx';
+import { WormBody, buildHead, type WormHead } from './wormModel';
+
+/**
+ * The Maker Trial: how a real player earns the Water of Life.
+ *  1. Honour: daring driving fills it (big air, clean runs through the hard sections, escaping
+ *     the worm, near misses, knockouts). Getting knocked out costs honour. AI racers never earn it.
+ *  2. The thumper: at full honour YOU choose when to plant it (T / d-pad left-right / the THUMPER
+ *     button). Shai-Hulud answers: you watch it surge toward you across the sand, humps breaking the
+ *     surface. Flee to rock and the trial is over.
+ *  3. The hook: it rears up in front of you, maw open, as a ring closes on the target. Strike
+ *     (attack or defend) then to sink your maker hooks and ride it. Miss and it swallows you.
+ * This file draws it (the thumper and the approaching worm, on every screen); the rules live in game.ts.
+ */
+export const HONOUR_MAX = 100;
+export const CALL_TIME = 6; // seconds from the thumper to the worm arriving
+export const RING_TIME = 1.5; // the closing ring (and the rearing head) for this long before it arrives
+export const HOOK_WINDOW = 0.3; // ± seconds around the arrival that count as a hook
+const START_DIST = 125; // metres away when it first breaks the surface
+const END_DIST = 8; // it rears up this far in front of you
+const R = 4.4; // body radius
+const SEG = 22;
+const SP = 3.3; // spacing between spine points
+
+const SAND = new THREE.Color('#d9a467');
+const SAND_PALE = new THREE.Color('#ecc996');
+const DUST = new THREE.Color('#c99a68');
+
+interface Active {
+  car: Car;
+  t: number;
+  thumper: THREE.Group;
+  head: THREE.Mesh;
+  side: number; // which side it comes from
+  lastThump: number;
+  ending: number; // ≥ 0: fading out
+  ok: boolean; // ended with a hook (the ride takes over) or a miss (it lunges, then dives)
+  body: WormBody;
+  maw: WormHead;
+  spine: THREE.Vector3[];
+  headPos: THREE.Vector3;
+}
+
+export class MakerTrials {
+  private active = new Map<Car, Active>();
+  /** Called on each thump of a thumper (for sound/haptics). */
+  onThump: (car: Car) => void = () => {};
+
+  constructor(private scene: THREE.Scene, private world: World, private fx: Particles) {}
+
+  isOn(car: Car) { return this.active.has(car) && this.active.get(car)!.ending < 0; }
+  /** Metres between the worm's head and the car (for the HUD). */
+  distance(car: Car) {
+    const a = this.active.get(car);
+    return a ? Math.hypot(a.headPos.x - car.pos.x, a.headPos.z - car.pos.z) : 0;
+  }
+
+  begin(car: Car) {
+    this.remove(car);
+    const base = car.pos.clone().addScaledVector(car.forward, -3);
+    base.y = this.world.height(base.x, base.z);
+    const thumper = new THREE.Group();
+    const metal = new THREE.MeshStandardMaterial({ color: '#5a554e', roughness: 0.5, metalness: 0.7 });
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 3, 8), metal);
+    post.position.y = 1.2;
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.8, 12), new THREE.MeshStandardMaterial({ color: '#3a3632', roughness: 0.6, metalness: 0.6 }));
+    head.position.y = 2.6;
+    const light = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 1.2, 0.3) }));
+    light.position.y = 3.15;
+    thumper.add(post, head, light);
+    thumper.position.copy(base);
+    thumper.rotation.z = 0.08;
+    const body = new WormBody(R, SEG);
+    const maw = buildHead(R);
+    maw.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+    const spine = Array.from({ length: SEG }, () => new THREE.Vector3());
+    this.scene.add(thumper, body.mesh, maw.group);
+    const a: Active = { car, t: 0, thumper, head, side: Math.random() < 0.5 ? -1 : 1, lastThump: -1, ending: -1, ok: false, body, maw, spine, headPos: new THREE.Vector3() };
+    this.active.set(car, a);
+    this.pose(a, 0);
+    // the thumper drives into the sand
+    for (let k = 0; k < 20; k++) {
+      const ang = Math.random() * Math.PI * 2;
+      this.fx.emit(base.x, base.y + 0.3, base.z, Math.cos(ang) * 4, 2 + Math.random() * 3, Math.sin(ang) * 4, SAND, 0.8, 1.2, 1, { grow: 1.5, gravity: 8 });
+    }
+    // far off, the sand erupts as it turns toward the drumming
+    const h = a.headPos;
+    for (let k = 0; k < 60; k++) {
+      const ang = Math.random() * Math.PI * 2, v = 5 + Math.random() * 12;
+      this.fx.emit(h.x + Math.cos(ang) * 6, this.ground(h.x, h.z), h.z + Math.sin(ang) * 6, Math.cos(ang) * v, 10 + Math.random() * 16, Math.sin(ang) * v, Math.random() < 0.5 ? SAND : SAND_PALE, 0.85, 4 + Math.random() * 4, 2.2, { grow: 2.4, gravity: 7, drag: 1 });
+    }
+  }
+
+  /** The trial is over. Hooked: the ride takes over at once. Missed: it lunges through you, then dives. */
+  end(car: Car, ok: boolean) {
+    const a = this.active.get(car);
+    if (!a || a.ending >= 0) return;
+    a.ending = 0;
+    a.ok = ok;
+    if (ok) this.scene.remove(a.body.mesh, a.maw.group);
+  }
+
+  clear() { for (const car of [...this.active.keys()]) this.remove(car); }
+
+  private remove(car: Car) {
+    const a = this.active.get(car);
+    if (!a) return;
+    this.scene.remove(a.thumper, a.body.mesh, a.maw.group);
+    this.active.delete(car);
+  }
+
+  private ground(x: number, z: number) { return Math.abs(x) < 495 && Math.abs(z) < 495 ? this.world.height(x, z) : 0; }
+
+  update(dt: number) {
+    for (const a of [...this.active.values()]) {
+      a.t += dt;
+      // thump, thump: a sharp strike every 0.55 s
+      const ph = (a.t % 0.55) / 0.55;
+      a.head.position.y = 2.6 + (ph < 0.15 ? -0.5 * (1 - ph / 0.15) : 0.25 * Math.sin(Math.PI * (ph - 0.15) / 0.85));
+      const beat = Math.floor(a.t / 0.55);
+      if (beat !== a.lastThump) {
+        a.lastThump = beat;
+        const b = a.thumper.position;
+        for (let k = 0; k < 6; k++) {
+          const ang = Math.random() * Math.PI * 2;
+          this.fx.emit(b.x + Math.cos(ang) * 0.6, b.y + 0.2, b.z + Math.sin(ang) * 0.6, Math.cos(ang) * 2.5, 1 + Math.random(), Math.sin(ang) * 2.5, SAND_PALE, 0.6, 0.8, 0.8, { grow: 1.4, gravity: 4 });
+        }
+        if (a.ending < 0) this.onThump(a.car);
+      }
+      if (a.ending >= 0) {
+        a.ending += dt;
+        if (!a.ok && a.ending < 2) this.pose(a, dt); // the lunge and the dive
+        if (a.ending > 2.5) {
+          a.thumper.position.y -= dt * 2; // sinks into the sand
+          if (a.ending > 4) this.remove(a.car);
+        }
+        continue;
+      }
+      this.pose(a, dt);
+    }
+  }
+
+  /**
+   * Where the worm is: always placed relative to the car (so it closes in however fast you go),
+   * coming from ahead and to one side and swinging round to meet you head-on. The back rolls through
+   * the sand in humps; in the last moments the head rears up, maw blooming open.
+   */
+  private pose(a: Active, dt: number) {
+    const c = a.car.pos, f = a.car.forward;
+    const tt = a.ending >= 0 ? CALL_TIME + a.ending : a.t;
+    const k = Math.max(0, 1 - tt / CALL_TIME);
+    const rear = THREE.MathUtils.smoothstep(tt, CALL_TIME - RING_TIME, CALL_TIME);
+    const lunge = a.ending >= 0 ? Math.min(1, a.ending / 0.5) : 0; // missed: it drives through where you are
+    const dive = a.ending >= 0 ? THREE.MathUtils.smoothstep(a.ending, 0.6, 1.8) : 0;
+    const dist = Math.max(0, END_DIST + (START_DIST - END_DIST) * k - lunge * END_DIST);
+    const ang = a.side * 0.6 * k;
+    const ax = f.x * Math.cos(ang) - f.z * Math.sin(ang), az = f.z * Math.cos(ang) + f.x * Math.sin(ang); // car → head
+    const hx = c.x + ax * dist, hz = c.z + az * dist;
+    a.headPos.set(hx, 0, hz);
+    // spine: the head, then back along the line it came in on, swaying side to side
+    const rx = -az, rz = ax;
+    for (let i = 0; i < SEG; i++) {
+      const s = a.spine[i];
+      const sway = Math.sin(a.t * 2.1 + i * 0.42) * 2.2 * Math.min(1, i / 4);
+      s.x = hx + ax * i * SP + rx * sway;
+      s.z = hz + az * i * SP + rz * sway;
+      const g = this.ground(s.x, s.z);
+      // mostly under the sand, with humps rolling down the back; the head and neck rear at the end
+      const hump = Math.max(0, Math.sin(a.t * 3.2 - i * 0.55)) * R * 1.05;
+      const neck = i === 0 ? 1 : i === 1 ? 0.7 : i === 2 ? 0.35 : i === 3 ? 0.12 : 0;
+      const up = -R * 0.3 + hump * 0.8 * (1 - rear * neck) + rear * neck * R * 2.2 - dive * R * 3;
+      s.y = g + up;
+    }
+    a.body.update(a.spine);
+    const h0 = a.spine[0], h1 = a.spine[1];
+    a.maw.group.position.copy(h0);
+    // face the car (and tip up as it rears)
+    a.maw.group.lookAt(h0.x + (h0.x - h1.x), h0.y + (h0.y - h1.y) + rear * 3, h0.z + (h0.z - h1.z));
+    const open = Math.max(rear, lunge * (1 - dive));
+    for (const p of a.maw.petals) p.rotation.x = -open * 1.05 - 0.05;
+    a.maw.throat.emissiveIntensity = 0.5 + open * 2;
+    if (dt <= 0) return;
+    // sand: a bow wave thrown off the head, walls of spray where the back breaks the surface, a dust trail
+    const n = a.ending >= 0 ? 0.4 : 1;
+    const g0 = this.ground(hx, hz);
+    for (let q = 0; q < 4 * n; q++) {
+      const side = Math.random() < 0.5 ? -1 : 1;
+      this.fx.emit(hx + rx * side * R * 1.1 - ax * 2, g0 + 0.5, hz + rz * side * R * 1.1 - az * 2,
+        rx * side * (8 + Math.random() * 6) - ax * 6, 6 + Math.random() * 9, rz * side * (8 + Math.random() * 6) - az * 6,
+        Math.random() < 0.5 ? SAND : SAND_PALE, 0.85, 2.4 + Math.random() * 2.4, 1.4, { grow: 2.4, gravity: 9, drag: 0.8 });
+    }
+    for (let i = 2; i < SEG; i += 3) {
+      const s = a.spine[i];
+      const g = this.ground(s.x, s.z);
+      if (s.y + R < g + 0.6 || Math.random() > 0.55 * n) continue; // only where it breaks the surface
+      const side = Math.random() < 0.5 ? -1 : 1;
+      this.fx.emit(s.x + rx * side * R, g + 0.3, s.z + rz * side * R, rx * side * 5, 3 + Math.random() * 5, rz * side * 5,
+        Math.random() < 0.5 ? SAND : SAND_PALE, 0.7, 2 + Math.random() * 2, 1.2, { grow: 2, gravity: 8 });
+    }
+    if (Math.random() < 0.6 * n) {
+      const s = a.spine[SEG - 3];
+      this.fx.emit(s.x, this.ground(s.x, s.z) + 1.5, s.z, (Math.random() - 0.5) * 3, 2 + Math.random() * 2, (Math.random() - 0.5) * 3, DUST, 0.45, 5 + Math.random() * 3, 3, { grow: 2.8, gravity: -0.2, drag: 0.6 });
+    }
+  }
+}

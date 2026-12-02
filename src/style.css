@@ -78,6 +78,9 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #1a120c; c
 .spice i { background: linear-gradient(90deg, #d5581a, var(--spice), #ffd27a); }
 .armor i { background: linear-gradient(90deg, #8b8f99, #e8ecf2, #ffffff); }
 .meter.armor.low span { color: #ff7a59; animation: blink .4s infinite alternate; }
+.honour i { background: linear-gradient(90deg, #1b3f7a, #3f8cff, #9fe3ff); }
+.meter.honour.full span { color: #9fe3ff; animation: blink .3s infinite alternate; }
+.meter.honour.full .bar { box-shadow: 0 0 14px #3f8cff; }
 .meter.low span { color: #8fd3ff; animation: blink .4s infinite alternate; }
 
 .br { position: absolute; right: calc(18px + var(--safe-r)); bottom: calc(14px + var(--safe-b)); width: 170px; height: 170px; }
@@ -291,7 +294,7 @@ button.ghost { background: rgba(20,10,4,.65); color: #ffd9a8; box-shadow: inset 
 .gfx { padding: 6px 14px; font-size: 11px; letter-spacing: .14em; opacity: .8; }
 .gfx b { margin-left: 4px; color: var(--spice); }
 
-/* ---- account + power-up shop ---- */
+/* ---- account ---- */
 .acct { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; }
 .acct .who { font-family: var(--hud); letter-spacing: .12em; color: #ffd9a8; text-shadow: 0 2px 0 rgba(0,0,0,.6); margin-right: 4px; }
 button.small { padding: 7px 14px; font-size: 12px; letter-spacing: .12em; }
@@ -315,14 +318,7 @@ button.small b { margin-left: 4px; color: var(--spice); }
 .sheet .status { margin: 12px 0 0; font-size: 14px; min-height: 1.2em; }
 .swap { font-size: 14px; margin: 16px 0 0; opacity: .85; }
 .swap a { color: var(--spice); }
-.shop { list-style: none; display: grid; gap: 8px; margin: 0; padding: 0; }
-.shop li { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; padding: 10px 12px;
-  background: rgba(0,0,0,.25); border: 1px solid rgba(255,200,140,.14); border-radius: 10px; }
-.shop li b { display: block; color: #fff; font-size: 16px; letter-spacing: .04em; }
-.shop li span { display: block; font-size: 13px; opacity: .75; margin-top: 2px; }
-.shop .own { font-style: normal; color: var(--spice); font-size: 15px; min-width: 2ch; text-align: right; }
-.shop button { padding: 9px 14px; font-size: 14px; }
-.shop button:disabled, .auth button:disabled { opacity: .45; pointer-events: none; }
+.auth button:disabled { opacity: .45; pointer-events: none; }
 
 /* ================= short landscape screens (phones, installed app) ================= */
 @media (max-height: 520px) and (orientation: landscape) {
@@ -396,7 +392,6 @@ button.small b { margin-left: 4px; color: var(--spice); }
   /* account sheet fits short screens too */
   .sheet { padding: 16px 16px 14px; max-height: calc(100dvh - 20px); }
   .sheet h3 { font-size: 20px; }
-  .shop li { padding: 7px 10px; }
 }
 @media (max-height: 360px) and (orientation: landscape) {
   .brand h1 { font-size: 30px; }
@@ -442,23 +437,66 @@ button.small b { margin-left: 4px; color: var(--spice); }
   .tright [data-t=brake] { right: 14px; bottom: 90px; width: 54px; height: 54px; font-size: 10px; }
 }
 
-/* ---- race power-up tray ---- */
-.pups { position: absolute; left: 50%; bottom: calc(150px + var(--safe-b)); transform: translateX(-50%); display: flex; gap: 6px; pointer-events: auto; }
-.pup { display: grid; grid-template-columns: auto auto; grid-template-rows: auto auto; column-gap: 6px; align-items: center; padding: 5px 10px 5px 6px;
-  font-family: var(--hud); font-size: 12px; letter-spacing: .06em; color: #ffe2c0; background: rgba(20,10,4,.72); box-shadow: inset 0 0 0 1px rgba(255,200,140,.45); }
-.pup kbd { grid-row: span 2; font: 13px var(--display); color: var(--ink); background: var(--spice); padding: 3px 6px; transform: skewX(-8deg); }
-.pup span { text-transform: uppercase; }
-.pup em { font-style: normal; font-size: 10px; opacity: .8; }
-.pup.on { box-shadow: inset 0 0 0 2px #7fe0ff, 0 0 14px rgba(127,224,255,.5); }
-.pup.used:not(.on) { opacity: .4; }
-.pup:disabled { pointer-events: none; }
-.sheet kbd { font: 11px var(--display); color: var(--ink); background: var(--spice); padding: 1px 5px; margin-right: 4px; }
-.hud.split .pups { display: none; }
+/* ---- hero ability dial (left side) ---- */
+.ability { --ab: #ff8a1e; position: absolute; left: calc(16px + var(--safe-l)); top: 50%; transform: translateY(-30%); display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: auto; }
+.ab-dial { position: relative; width: 96px; height: 96px; }
+.ab-ring { position: absolute; inset: 0; transform: rotate(-90deg); }
+.ab-ring circle { fill: rgba(20,10,4,.62); stroke-width: 9; }
+.ab-bg { stroke: rgba(255,255,255,.12); }
+.ab-fg { fill: none !important; stroke: var(--ab); stroke-linecap: round; transition: stroke-dashoffset .15s linear; filter: drop-shadow(0 0 4px var(--ab)); }
+.ab-icon { position: absolute; left: 50%; top: 50%; width: 62%; height: 62%; transform: translate(-50%, -50%); opacity: .55; filter: grayscale(.6); transition: opacity .2s, filter .2s, transform .2s; }
+.ab-state { position: absolute; left: 50%; bottom: -4px; transform: translateX(-50%) skewX(-8deg); font: 11px var(--display); letter-spacing: .04em; color: #fff;
+  background: rgba(20,10,4,.85); padding: 2px 8px; white-space: nowrap; box-shadow: inset 0 0 0 1px rgba(255,255,255,.2); }
+.ab-btns { display: flex; flex-direction: column; gap: 4px; }
+.ab-btn { display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 6px; font: 11px var(--hud); letter-spacing: .05em; color: #ffe2c0; text-align: left;
+  background: rgba(20,10,4,.7); box-shadow: inset 0 0 0 1px rgba(255,200,140,.3); clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); opacity: .55; }
+.ab-btn kbd { font: 12px var(--hud); color: var(--ink); background: #bba58a; padding: 1px 5px; transform: skewX(-8deg); }
+.ab-btn i { font-style: normal; font-size: 13px; }
+.ability.ready .ab-icon { opacity: 1; filter: drop-shadow(0 0 10px var(--ab)); animation: abPulse .9s ease-in-out infinite; }
+.ability.ready .ab-dial { filter: drop-shadow(0 0 14px var(--ab)); }
+.ability.ready .ab-btn { opacity: 1; box-shadow: inset 0 0 0 2px var(--ab), 0 0 12px color-mix(in srgb, var(--ab) 60%, transparent); }
+.ability.ready .ab-btn kbd { background: var(--ab); }
+.ability.ready .ab-state { background: var(--ab); color: var(--ink); }
+.ability.active .ab-icon { opacity: 1; filter: none; }
+.ability.riding .ab-fg { stroke: #5fd8ff; filter: drop-shadow(0 0 8px #5fd8ff); }
+.ability.riding .ab-icon { opacity: 1; filter: hue-rotate(160deg) saturate(1.4); }
+.ability.riding .ab-state { background: #5fd8ff; color: #04202a; }
+.ability.riding .ab-btns { display: none; }
+@keyframes abPulse { 50% { transform: translate(-50%, -50%) scale(1.1); } }
+.hud.split .ability { display: none; }
 @media (pointer: coarse) and (max-height: 520px) {
-  /* phones: a column on the left, between the lap counter and the TILT button */
-  .pups { left: max(12px, var(--safe-l)); bottom: auto; top: calc(max(6px, var(--safe-t)) + 84px); transform: none; flex-direction: column; gap: 4px; }
-  .pup { padding: 3px 8px 3px 4px; font-size: 10px; }
-  .pup kbd { font-size: 11px; padding: 2px 5px; }
-  /* TILT moves beside the steering arrows to make room for the tray */
-  .tilt-toggle { top: auto; bottom: calc(27px + var(--safe-b)); left: calc(180px + var(--safe-l)); right: auto; }
+  /* phones: the dial sits on the left between the lap counter and the steering arrows */
+  .ability { top: calc(max(6px, var(--safe-t)) + 82px); transform: none; flex-direction: row; align-items: center; gap: 6px; }
+  .ab-dial { width: 62px; height: 62px; }
+  .ab-btn { padding: 6px 9px 6px 6px; font-size: 10px; }
+  .ab-btn kbd { display: none; }
+  .ab-btn span { max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+
+/* The Maker Trial: plant the thumper, survive the approach, strike on the beat */
+.trial { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); text-align: center; pointer-events: none; z-index: 4; }
+.trial.hidden { display: none; }
+.tr-title { display: block; font: 34px var(--display); letter-spacing: .06em; color: #ffd27a; transform: skewX(-8deg);
+  filter: drop-shadow(0 3px 0 rgba(20,8,2,.7)) drop-shadow(0 0 16px rgba(255,140,40,.55)); }
+.tr-sub { display: block; margin-top: 6px; font: 13px var(--hud); letter-spacing: .26em; color: #fff6e8; text-shadow: 0 2px 4px rgba(0,0,0,.6); }
+.tr-ring { position: relative; width: 140px; height: 140px; margin: 16px auto 0; }
+.tr-target, .tr-close { position: absolute; inset: 0; border-radius: 50%; }
+.tr-target { border: 6px solid rgba(143,211,255,.95); box-shadow: 0 0 22px #39b7ff, inset 0 0 18px rgba(57,183,255,.5); }
+.tr-close { border: 4px solid #ffd27a; transform: scale(var(--k, 2.6)); box-shadow: 0 0 12px rgba(255,170,60,.8); }
+.tr-key { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font: 20px var(--display); color: #fff; letter-spacing: .04em; text-shadow: 0 2px 6px rgba(0,0,0,.8); }
+.trial.ok .tr-target { border-color: #7dffb0; box-shadow: 0 0 28px #3dff8a; }
+.trial.ok .tr-close, .trial.bad .tr-close { display: none; }
+.trial.bad .tr-target { border-color: #ff5a3c; box-shadow: 0 0 28px #ff3a1a; }
+@media (max-width: 760px), (max-height: 500px) { .tr-title { font-size: 22px; } .tr-sub { font-size: 10px; } .tr-ring { width: 96px; height: 96px; } }
+/* short desktop windows: the honour bar makes four meters, so keep the dial and its buttons clear of them */
+@media (max-height: 560px) and (pointer: fine) {
+  .ability { top: 30%; transform: none; }
+  .ab-dial { width: 76px; height: 76px; }
+  .meter { margin-top: 4px; }
+  .meter .bar { height: 11px; }
+}
+
+/* full honour: the THUMPER button appears under the hero moves */
+.ab-thump { display: none; }
+.ability.thumper .ab-thump { display: flex; opacity: 1; color: #d9f2ff; box-shadow: inset 0 0 0 2px #3f8cff, 0 0 16px rgba(63,140,255,.75); animation: abPulse .9s ease-in-out infinite; }
+.ability.thumper .ab-thump kbd { background: #3f8cff; color: #04122a; }

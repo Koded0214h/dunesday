@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { World, SECTIONS, type Collider, mulberry32 } from './world';
-import { Car, MAX_SPICE, MAX_WATER, SPICE_REGEN, SPICE_REGEN_DELAY, MAX_ARMOR, KO_TIME, SHIELD_TIME, emptyInput, type CarInput } from './car';
+import { World, SECTIONS, CHASM, type Collider, mulberry32 } from './world';
+import { Car, MAX_SPICE, MAX_WATER, SPICE_REGEN, SPICE_REGEN_DELAY, MAX_ARMOR, KO_TIME, SHIELD_TIME, RIDE_TIME, emptyInput, type CarInput } from './car';
+import { Abilities, ABILITIES, abilityIcon, START_CHARGE, type AbMode, type AbilityEvent, type Hit, type HitResult } from './abilities';
+import { RideWorms, waterCacheMesh } from './ride';
+import { MakerTrials, HONOUR_MAX, CALL_TIME, RING_TIME, HOOK_WINDOW } from './trial';
 import { Worm, type WormEvent } from './worm';
 import { Particles, TireTracks } from './fx';
 import { Hud, type Standing, type Viewport, type LobbyPlayer } from './hud';
@@ -14,7 +17,7 @@ import { TIERS, PREFS, detectTier, loadPref, savePref, lowerTier, type Tier, typ
 import { buildDecor, type Decor, rockMaterial } from './props';
 import { HEROES, buildStanding, capeTime, type HeroFigure } from './heroes';
 import { flameTime } from './cars';
-import { spiceGeometry, waterGroup } from './models';
+import { spiceGeometry } from './models';
 import { buildDune, type DuneWorld } from './dune';
 import type { Session } from '../net';
 
@@ -59,6 +62,7 @@ export interface LocalPlayer {
 }
 
 const SAND = new THREE.Color('#d9a467');
+const SAND_PALE = new THREE.Color('#ecc996');
 const SAND_DARK = new THREE.Color('#b07a45');
 const SPICE_GLOW = new THREE.Color(2.6, 1.1, 0.25); // HDR so it blooms
 const BOOST_GLOW = new THREE.Color(3.0, 1.4, 0.4);
@@ -71,6 +75,10 @@ const CYAN = new THREE.Color(0.6, 3.0, 3.2);
 const HOLD: CarInput = { steer: 0, throttle: 0, brake: 1, drift: false, boost: false, hold: true };
 const KO_FLASH = new THREE.Color('#ffb347');
 const SHIELD_GLOW = new THREE.Color(0.5, 2.2, 3.2);
+/** Fremen water caches (control-point positions): scarce, so plan your line through them. */
+const WATER_AT = [6.9, 21.0, 31.0];
+const WATER_REFILL = 35;
+type KoCause = 'ram' | 'worm' | 'fall';
 
 export class Game {
   readonly renderer: THREE.WebGLRenderer;
@@ -97,7 +105,12 @@ export class Game {
   private carById = new Map<string, Car>();
   private ai = new Map<Car, AI>();
   private spice!: { mesh: THREE.InstancedMesh; items: { pos: THREE.Vector3; respawn: number; spin: number }[] };
-  private waters: { mesh: THREE.Object3D; pos: THREE.Vector3; respawn: number }[] = [];
+  /** The Water of Life: two per lap, hidden in the spice. Drink it and you ride a sandworm. */
+  private waterCaches: { mesh: THREE.Object3D; pos: THREE.Vector3; respawn: number }[] = [];
+  private trials!: MakerTrials;
+  private trialState = new Map<Car, { t: number; judged: boolean; result?: 'ok' | 'bad'; why?: 'ko' | 'fled' | 'miss' | 'late'; resultT: number }>();
+  private gauntlet = new Map<Car, { sec: number; clean: boolean }>();
+  private chasmScore = new Map<Car, number>(); // last lap the chasm was cleared
   private padCool = new Map<Car, number>();
   private geyserHit = new Map<Car, number>();
   private colliders: Collider[] = [];
@@ -118,6 +131,9 @@ export class Game {
   private flash = 0;
   private colossusT = 25;
   private dune!: DuneWorld;
+  private abilities!: Abilities;
+  private rides!: RideWorms;
+  private rideMusic: (() => void) | null = null;
   private lastKeySel = -9;
   private shot: Shot | null = null;
   // driver select (this screen's first player)
@@ -174,6 +190,18 @@ export class Game {
     this.worm.onBreach = (p) => this.wormBreach(p, false);
     this.colossus.onBreach = (p) => this.wormBreach(p, true);
     this.dune = buildDune(this.scene, this.world, this.fx, this.colossus, this.colliders);
+    this.rides = new RideWorms(this.scene, this.world, this.fx);
+    this.trials = new MakerTrials(this.scene, this.world, this.fx);
+    this.trials.onThump = (car) => { if (this.lpOf(car)) { this.sfx.thump(); this.haptic(car, 25, 0.25); } };
+    this.abilities = new Abilities({
+      scene: this.scene, world: this.world, fx: this.fx,
+      cars: () => this.cars,
+      byId: (id) => this.carById.get(id),
+      send: (m) => this.netSend(m),
+      hit: (t, by, h, canReflect) => this.abilityHit(t, by, h, canReflect),
+      sound: (kind, at) => this.abilitySound(kind, at),
+      feedback: (car, text, kind) => { const lp = this.lpOf(car); if (lp) this.toast(lp, text, kind); },
+    });
     this.worm.onGiveUp = (c) => this.wormGaveUp(c);
     this.worm.onEvent = (e) => this.netSend({ t: 'worm', ev: e });
 
@@ -193,11 +221,7 @@ export class Game {
     this.hud.onPick = (i) => { this.unlockAudio(); this.select(i); };
     this.hud.onConfirm = () => { this.unlockAudio(); this.closeSelect(true); };
     this.hud.onBack = () => this.closeSelect(false);
-    addEventListener('keydown', (e) => {
-      const n = Number(e.key);
-      if (!e.repeat && n >= 1 && n <= 5 && (e.target as HTMLElement)?.tagName !== 'INPUT') void this.usePowerup(this.powerupDefs[n - 1]?.id);
-    });
-    this.hud.onPowerup = (id) => void this.usePowerup(id);
+    this.hud.onAbility = (m) => (m === 'thump' ? this.plantThumper(this.locals[0]) : this.useAbility(this.locals[0], m));
     addEventListener('keydown', (e) => {
       if (!this.selecting || e.repeat) return;
       if (['ArrowLeft', 'KeyA', 'ArrowRight', 'KeyD'].includes(e.code)) this.lastKeySel = this.time;
@@ -328,18 +352,15 @@ export class Game {
     this.scene.add(mesh);
     this.spice = { mesh, items };
 
-    const glass = new THREE.MeshPhysicalMaterial({ color: '#bfe8ff', roughness: 0.05, metalness: 0, transparent: true, opacity: 0.35, clearcoat: 1 });
-    const core = new THREE.MeshStandardMaterial({ color: '#3fb6ff', emissive: '#1e8fff', emissiveIntensity: 2.2 });
-    const metal = new THREE.MeshStandardMaterial({ color: '#9aa0a8', metalness: 1, roughness: 0.3 });
-    for (const c of [3.2, 9.8, 17.2, 21.6]) {
+    WATER_AT.forEach((c, k) => {
       const i = t.cpToSample(c);
-      const p = t.pointAt(i, (rng() - 0.5) * t.halfW[i]);
-      p.y = this.world.height(p.x, p.z) + 1.4;
-      const g = waterGroup(glass, core, metal);
+      const p = t.pointAt(i, (k % 2 ? 0.45 : -0.45) * t.halfW[i]);
+      p.y = this.world.height(p.x, p.z) + 1.3;
+      const g = waterCacheMesh();
       g.position.copy(p);
       this.scene.add(g);
-      this.waters.push({ mesh: g, pos: p, respawn: 0 });
-    }
+      this.waterCaches.push({ mesh: g, pos: p, respawn: 0 });
+    });
   }
 
   private buildShowroom() {
@@ -682,9 +703,27 @@ export class Game {
           this.markHunted(car);
         }
         break;
+      case 'ab': this.abilities.apply(m as AbilityEvent); break;
+      case 'abfx': this.abilities.onFx(m); break;
+      case 'abhit': this.abilities.onRemoteHit(m); break;
+      case 'abnote': {
+        const by = this.carById.get(m.by), lp = by && this.lpOf(by);
+        if (lp && by) { this.toast(lp, `HIT! ${String(m.name).toUpperCase()}`, 'good'); by.score += 60; }
+        break;
+      }
+      case 'ride': {
+        const car = this.carById.get(m.id);
+        if (car && !car.local) this.onRideStart(car);
+        break;
+      }
+      case 'trial': {
+        const car = this.carById.get(m.id);
+        if (car && !car.local) { if (m.st === 'begin') this.trials.begin(car); else this.trials.end(car, !!m.ok); }
+        break;
+      }
       case 'ko': {
         const car = this.carById.get(m.id);
-        if (car) this.onKnockout(car, (m.by && this.carById.get(m.by)) || null, m.cause === 'worm' ? 'worm' : 'ram');
+        if (car) this.onKnockout(car, (m.by && this.carById.get(m.by)) || null, m.cause === 'worm' || m.cause === 'fall' ? m.cause : 'ram');
         break;
       }
       case 'end':
@@ -801,7 +840,17 @@ export class Game {
       this.startProgress.set(car, car.progress - car.lap);
     });
     for (const it of this.spice.items) it.respawn = 0;
-    for (const w of this.waters) { w.respawn = 0; w.mesh.visible = true; }
+    for (const w of this.waterCaches) { w.respawn = 0; w.mesh.visible = true; }
+    for (const c of this.cars) { c.honour = 0; c.lastAir = 0; }
+    this.trials.clear();
+    this.trialState.clear();
+    this.gauntlet.clear();
+    this.chasmScore.clear();
+    for (const c of this.cars) c.ab.charge = START_CHARGE;
+    this.abilities.clear();
+    this.rides.clear();
+    this.rideMusic?.();
+    this.rideMusic = null;
     this.padCool.clear();
     this.geyserHit.clear();
     this.tracks.clear();
@@ -822,6 +871,12 @@ export class Game {
     } else if (a === 'reset' && this.phase === 'race') {
       const lp = this.locals.find((l) => JSON.stringify(l.source) === JSON.stringify(src)) ?? (src.type === 'local' ? this.locals[0] : undefined);
       if (lp?.car) this.tryReset(lp.car, lp);
+    } else if (a === 'thumper' && this.phase === 'race') {
+      const lp = this.locals.find((l) => JSON.stringify(l.source) === JSON.stringify(src)) ?? (src.type === 'local' ? this.locals[0] : undefined);
+      this.plantThumper(lp);
+    } else if ((a === 'attack' || a === 'defend') && this.phase === 'race') {
+      const lp = this.locals.find((l) => JSON.stringify(l.source) === JSON.stringify(src)) ?? (src.type === 'local' ? this.locals[0] : undefined);
+      this.useAbility(lp, a === 'attack' ? 'atk' : 'def');
     } else if (a === 'pause' && (this.phase === 'race' || this.phase === 'countdown')) {
       if (this.multiDisplay) { this.hud.toast('Can\'t pause a session race', 'info'); return; }
       this.paused = !this.paused;
@@ -864,7 +919,6 @@ export class Game {
   private setPhase(p: Phase) {
     this.phase = p;
     this.onPhase(p);
-    this.refreshPowerups();
     if (this.isLeader) this.netSend({ t: 'phase', phase: p });
   }
 
@@ -882,7 +936,6 @@ export class Game {
   backToLobby() {
     this.phase = 'lobby';
     this.onPhase('lobby');
-    this.refreshPowerups();
     this.hud.hideResults();
     this.hud.showHud(false);
     this.hud.showTouch(false);
@@ -965,7 +1018,6 @@ export class Game {
     this.resultsFinal = true;
     this.phase = 'results';
     this.onPhase('results');
-    this.refreshPowerups();
     if (this.isLeader) this.netSend({ t: 'phase', phase: 'results' });
     this.hud.showHud(false);
     this.hud.clearEffects();
@@ -1029,6 +1081,20 @@ export class Game {
       car.step(dt, this.world);
       car.resetCooldown = Math.max(0, car.resetCooldown - dt);
       car.wormImmune = Math.max(0, car.wormImmune - dt);
+      if (car.ride > 0) {
+        car.ride -= dt;
+        car.water = MAX_WATER;
+        car.wormImmune = Math.max(car.wormImmune, 1);
+        if (car.ride <= 0) this.endRide(car);
+      }
+      if (racing) {
+        this.chasmCheck(car);
+        if (car.human) { this.honourTick(car, dt); this.trialTick(car, dt); }
+      }
+      if (racing && this.ai.has(car)) {
+        const mode = this.abilities.aiThink(car, this.worm.target === car, dt);
+        if (mode) this.abilities.use(car, mode);
+      }
       const lp = this.lpOf(car);
       if (lp && car.boosting && !prevBoost && racing) {
         if (lp.slot === 0) this.sfx.boost();
@@ -1037,8 +1103,9 @@ export class Game {
       this.trackProgress(car, dt);
       if (racing || lobby) this.resources(car, dt, racing);
     }
-    for (const car of this.cars) if (!car.local) car.applyNet(dt, this.world);
+    for (const car of this.cars) if (!car.local) { car.applyNet(dt, this.world); if (car.ride > 0) car.ride = Math.max(0, car.ride - dt); }
     this.collide();
+    if (racing) this.eatCheck();
     this.pads(dt);
     this.geysers();
     this.worm.update(dt, this.cars.filter((c) => c.local));
@@ -1059,6 +1126,7 @@ export class Game {
   private lpOf(car: Car) { return this.locals.find((l) => l.car === car); }
 
   private toast(lp: LocalPlayer, text: string, kind: 'good' | 'bad' | 'info') {
+    if (lp.car && this.trialState.has(lp.car) && this.locals.length === 1) return; // the trial overlay has the stage
     this.hud.toast(text, kind, this.locals.indexOf(lp));
   }
 
@@ -1088,7 +1156,7 @@ export class Game {
         if (crossed) this.crossLine(car);
       }
     }
-    if (n.dist < t.halfW[n.i] + 8) car.lastGoodIdx = n.i;
+    if (n.dist < t.halfW[n.i] + 8 && car.koT <= 0 && !t.pit[n.i]) car.lastGoodIdx = n.i;
     car.offTrackTime = n.dist > t.halfW[n.i] + 30 ? car.offTrackTime + dt : 0;
     car.progress = car.lap + car.idx / t.N;
 
@@ -1138,7 +1206,7 @@ export class Game {
 
     const lp = racing ? this.lpOf(car) : undefined;
     if (racing) {
-      if (car.surface === 'sand' && !car.stillsuit) car.water -= 1.2 * dt;
+      if (car.surface === 'sand' && car.ride <= 0) car.water -= 0.8 * dt; // scarce: only the water caches (and a worm ride) refill it
       if (car.water <= 0 && car.dehydrated <= 0) {
         car.dehydrated = 2.2;
         car.water = 40;
@@ -1251,58 +1319,287 @@ export class Game {
   // -------------------------------------------------------------------------
 
   // -------------------------------------------------------------------------
-  // Power-ups: stock lives on the player's account (main.ts wires it in); each type once per race.
+  // Fremen honour and the Maker Trial (see trial.ts): how a real player earns the Water of Life
   // -------------------------------------------------------------------------
 
-  private pupTick = -1;
-  powerupDefs: { id: string; name: string }[] = [];
-  powerupStock: Record<string, number> = {};
-  /** Spends one charge on the server; resolves true when it went through. */
-  spendPowerup: (id: string) => Promise<boolean> = async () => false;
-
-  setPowerups(defs: { id: string; name: string }[], stock: Record<string, number>) {
-    this.powerupDefs = defs;
-    this.powerupStock = stock;
-    this.refreshPowerups();
+  /** Honour for a real player on this screen. Small amounts arrive quietly; big ones get a toast. */
+  private addHonour(car: Car, amt: number, why?: string) {
+    if (!car.human || !car.local || this.phase !== 'race' || car.ride > 0 || this.trialState.has(car)) return;
+    const before = car.honour;
+    car.honour = Math.max(0, Math.min(HONOUR_MAX, car.honour + amt));
+    const lp = this.lpOf(car);
+    if (!lp) return;
+    if (before < HONOUR_MAX && car.honour >= HONOUR_MAX) {
+      this.toast(lp, matchMedia('(pointer: coarse)').matches ? 'FULL HONOUR: TAP THUMPER WHEN READY' : 'FULL HONOUR: PRESS T TO PLANT THE THUMPER', 'good');
+      this.haptic(car, [80, 50, 80, 50, 160], 0.8);
+    } else if (why && amt > 0) this.toast(lp, `${why} +${Math.round(amt)} HONOUR`, 'good');
   }
 
-  refreshPowerups() {
-    const car = this.locals[0]?.car;
-    const racing = this.phase === 'race' || this.phase === 'countdown';
-    const list = racing && car ? this.powerupDefs
-      .map((d, k) => ({ id: d.id, name: d.name, key: k + 1, count: this.powerupStock[d.id] ?? 0, used: car.usedPowerups.has(d.id), active: this.powerupActive(car, d.id) }))
-      .filter((p) => p.count > 0 || p.used) : [];
-    this.hud.setPowerups(list);
+  /** Touched a rock, a wall or the sand: this run through the hard section isn't clean any more. */
+  private scrape(car: Car) {
+    const g = this.gauntlet.get(car);
+    if (g) g.clean = false;
   }
 
-  private powerupActive(car: Car, id: string) {
-    return id === 'shield' ? car.powerShield : id === 'thumper' ? car.wormImmune > 1 && car.usedPowerups.has('thumper')
-      : id === 'stillsuit' ? car.stillsuit : id === 'plating' ? car.armorMax > MAX_ARMOR : false;
+  /** Per step for a real player: big air, clean runs through the gauntlets. */
+  private honourTick(car: Car, dt: number) {
+    if (!car.grounded) car.lastAir += dt;
+    else {
+      if (car.lastAir > 0.75 && car.koT <= 0) this.addHonour(car, Math.min(14, Math.round(car.lastAir * 7)), 'BIG AIR');
+      car.lastAir = 0;
+    }
+    const t = this.world.track;
+    const n = t.nearest(car.pos.x, car.pos.z, 40);
+    if (n.i < 0) return;
+    if (n.dist > t.halfW[n.i] + 2 && !t.pit[n.i]) this.scrape(car); // off the road
+    const sec = t.section[n.i];
+    const g = this.gauntlet.get(car);
+    if (g && g.sec === sec) return;
+    const near = (c: number) => Math.min((n.i - t.cpToSample(c) + t.N) % t.N, (t.cpToSample(c) - n.i + t.N) % t.N) < 12;
+    // left a gauntlet out of its far end, having entered at the start, without a scrape
+    if (g && g.sec >= 0 && SECTIONS[g.sec].gauntlet && g.clean && near(SECTIONS[g.sec].b)) this.addHonour(car, 12, `CLEAN RUN: ${SECTIONS[g.sec].name}`);
+    this.gauntlet.set(car, { sec, clean: sec >= 0 && near(SECTIONS[sec].a) });
   }
 
-  private async usePowerup(id: string | undefined) {
-    const lp = this.locals[0];
+  /** The Red Chasm: drop below the far lip while over the gap and you're gone. Clear it for honour. */
+  private chasmCheck(car: Car) {
+    const t = this.world.track, ch = t.chasm;
+    const span = (ch.b - ch.a + t.N) % t.N;
+    const d = (car.idx - ch.a + t.N) % t.N;
+    if (d > span + 8) return;
+    const n = t.nearest(car.pos.x, car.pos.z, 30);
+    if (n.i < 0) return;
+    const k = (n.i - ch.a + t.N) % t.N;
+    const landTop = t.pts[t.wrap(ch.b + 1)].y;
+    if (k <= span) {
+      if (car.koT <= 0 && car.pos.y < landTop - 1.2) { // below the far lip: it's a wall, not a landing
+        car.lastGoodIdx = t.wrap(ch.lip - Math.round(CHASM.lipLen / 2) - 22); // back up the ridge for a run at it
+        car.lastAir = 0;
+        this.knockOut(car, null, 0, 0, 'fall');
+      }
+    } else if (k <= span + 8 && car.koT <= 0 && car.pos.y > landTop - 1 && this.chasmScore.get(car) !== car.lap) {
+      this.chasmScore.set(car, car.lap);
+      this.addHonour(car, 15, 'CLEARED THE RED CHASM');
+    }
+  }
+
+  /** Per step for a real player: start the trial at full honour, then watch for fleeing, knockouts, lateness. */
+  private trialTick(car: Car, dt: number) {
+    const st = this.trialState.get(car);
+    if (!st) return; // the player plants the thumper when they choose (plantThumper)
+    st.t += dt;
+    if (st.judged) { st.resultT += dt; if (st.resultT > 1.6) this.trialState.delete(car); return; }
+    car.wormImmune = Math.max(car.wormImmune, 0.5); // the hunting worm leaves you to the Maker
+    if (car.koT > 0) this.failTrial(car, 'ko');
+    else if (car.surface === 'rock' && st.t < CALL_TIME - 0.4) this.failTrial(car, 'fled');
+    else if (st.t > CALL_TIME + HOOK_WINDOW) this.failTrial(car, 'late');
+  }
+
+  /** T / d-pad left-right / the THUMPER button: call the Maker when you're ready (full honour, open sand). */
+  private plantThumper(lp: LocalPlayer | undefined) {
     const car = lp?.car;
-    if (!id || !car || this.phase !== 'race' || car.finished || car.koT > 0 || car.usedPowerups.has(id)) return;
-    if (!((this.powerupStock[id] ?? 0) > 0)) return;
-    car.usedPowerups.add(id); // block double taps while the server answers
-    if (!(await this.spendPowerup(id))) { car.usedPowerups.delete(id); this.refreshPowerups(); return; }
-    const name = this.powerupDefs.find((d) => d.id === id)?.name ?? id;
-    if (id === 'shield') car.powerShield = true;
-    else if (id === 'melange') car.spice = MAX_SPICE;
-    else if (id === 'plating') { car.armorMax = MAX_ARMOR * 1.5; car.armor = Math.min(car.armorMax, car.armor + 50); }
-    else if (id === 'stillsuit') { car.stillsuit = true; car.water = Math.max(car.water, 60); }
-    else if (id === 'thumper') {
-      car.wormImmune = Math.max(car.wormImmune, 40);
-      if (this.worm.target === car && this.isLeader) { // shake it off right now
-        this.worm.apply({ e: 'giveup' }, () => undefined);
-        this.netSend({ t: 'worm', ev: { e: 'giveup' } });
+    if (!lp || !car || this.phase !== 'race' || this.trialState.has(car) || car.ride > 0) return;
+    const why = car.honour < HONOUR_MAX ? `HONOUR ${Math.floor(car.honour)}/${HONOUR_MAX}: NOT YET`
+      : car.koT > 0 ? 'NOT WHILE KNOCKED OUT'
+      : car.finished ? '' : car.surface === 'rock' ? 'THUMPERS NEED OPEN SAND, NOT ROCK'
+      : !car.grounded ? 'LAND FIRST' : '';
+    if (why) { this.toast(lp, why, 'info'); return; }
+    if (car.finished) return;
+    this.beginTrial(car);
+  }
+
+  private beginTrial(car: Car) {
+    this.trialState.set(car, { t: 0, judged: false, resultT: 0 });
+    this.trials.begin(car);
+    this.netSend({ t: 'trial', id: car.id, st: 'begin' });
+    if (this.worm.target === car && this.isLeader) { this.worm.apply({ e: 'giveup' }, () => undefined); this.netSend({ t: 'worm', ev: { e: 'giveup' } }); }
+    const lp = this.lpOf(car);
+    if (lp) { this.sfx.roar(); this.haptic(car, [100, 80, 100], 0.6); lp.cam.shake = Math.max(lp.cam.shake, 0.5); }
+  }
+
+  /** Attack/defend during the trial. Returns true when the press belonged to the trial. */
+  private hookAttempt(car: Car) {
+    const st = this.trialState.get(car);
+    if (!st) return false;
+    if (st.judged || st.t < CALL_TIME - RING_TIME) return true; // too soon to strike: ignored (abilities are locked)
+    if (Math.abs(st.t - CALL_TIME) <= HOOK_WINDOW) this.passTrial(car);
+    else this.failTrial(car, 'miss');
+    return true;
+  }
+
+  private passTrial(car: Car) {
+    const st = this.trialState.get(car)!;
+    st.judged = true; st.result = 'ok'; st.resultT = 0;
+    this.trials.end(car, true);
+    this.netSend({ t: 'trial', id: car.id, st: 'end', ok: true });
+    car.honour = 0;
+    car.score += 400;
+    this.startRide(car);
+  }
+
+  private failTrial(car: Car, why: 'ko' | 'fled' | 'miss' | 'late') {
+    const st = this.trialState.get(car)!;
+    st.judged = true; st.result = 'bad'; st.resultT = 0; st.why = why;
+    this.trials.end(car, false);
+    this.netSend({ t: 'trial', id: car.id, st: 'end', ok: false });
+    car.honour = why === 'fled' ? 50 : why === 'ko' ? 30 : 15;
+    const lp = this.lpOf(car);
+    if (why === 'miss' || why === 'late') {
+      // the Maker rises where you were, and you weren't holding on
+      for (let k = 0; k < 70; k++) {
+        const a = Math.random() * Math.PI * 2, v = 5 + Math.random() * 14;
+        this.fx.emit(car.pos.x + Math.cos(a) * 4, car.pos.y, car.pos.z + Math.sin(a) * 4, Math.cos(a) * v, 8 + Math.random() * 14, Math.sin(a) * v, Math.random() < 0.5 ? SAND : SAND_PALE, 0.8, 3 + Math.random() * 3, 1.6, { grow: 2.2, gravity: 9, drag: 1.2 });
+      }
+      this.sfx.roar();
+      this.knockOut(car, null, 0, 0, 'worm');
+    } else if (lp) this.toast(lp, why === 'fled' ? 'YOU FLED TO THE ROCK: THE MAKER TURNS AWAY' : 'THE TRIAL IS LOST', 'bad');
+  }
+
+  /** What the trial overlay shows for this player right now. */
+  private trialHud(car: Car) {
+    const st = this.trialState.get(car);
+    if (!st) return null;
+    const touch = matchMedia('(pointer: coarse)').matches;
+    const key = touch ? 'TAP ⚔' : 'Q / E';
+    if (st.judged) {
+      if (st.result === 'ok') return { title: 'HOOKED!', sub: 'THE WATER OF LIFE IS YOURS · RIDE SHAI-HULUD', ring: null, key: '✔', state: 'ok' as const };
+      const sub = st.why === 'fled' ? 'YOU FLED TO THE ROCK' : st.why === 'ko' ? 'KNOCKED OUT' : st.why === 'miss' ? 'TOO EARLY: THE HOOKS SLIPPED' : 'TOO LATE: IT TOOK YOU';
+      return { title: 'TRIAL FAILED', sub, ring: null, key: '✖', state: 'bad' as const };
+    }
+    const left = CALL_TIME - st.t;
+    const m = Math.round(this.trials.distance(car));
+    if (left > RING_TIME) return { title: 'SHAI-HULUD COMES', sub: `${m} M · STAY ON OPEN SAND · HOOK WHEN IT REARS UP`, ring: null, key };
+    return { title: 'HOOK IT!', sub: 'STRIKE AS IT REARS · WHEN THE RINGS MEET', ring: Math.max(0, left / RING_TIME), key };
+  }
+
+  // -------------------------------------------------------------------------
+  // Hero abilities (see abilities.ts) and the Water of Life
+  // -------------------------------------------------------------------------
+
+  private useAbility(lp: LocalPlayer | undefined, mode: AbMode) {
+    const car = lp?.car;
+    if (!lp || !car || this.phase !== 'race') return;
+    if (this.trialState.has(car)) { this.hookAttempt(car); return; } // during the trial both buttons are the hook
+    if (this.abilities.use(car, mode)) { this.haptic(car, 60, 0.6); return; }
+    if (car.ride <= 0 && car.koT <= 0 && !car.finished) this.toast(lp, `CHARGING ${Math.floor(car.ab.charge * 100)}%`, 'info');
+  }
+
+  /** Shielded, raging, out of phase or riding a worm: nothing lands. */
+  private untouchable(car: Car) { return car.ab.guard > 0 || car.ab.rage > 0 || car.ab.phase > 0 || car.ride > 0; }
+
+  /** How much harder this car rams while an ability is running. */
+  private ramMult(car: Car) {
+    if (car.ab.rage > 0 || car.ab.bash > 0) return 3;
+    if (car.ab.guard > 0 && car.hero.id === 'valor') return 2; // shield up and leading with it
+    return 1;
+  }
+
+  /** Storm auras and shield bashes hit whoever they touch (each screen hurts only its own cars). */
+  private contactAbilities(A: Car, B: Car, nx: number, nz: number) {
+    for (const [me, other] of [[A, B], [B, A]] as const) {
+      if (!me.local || me.hitCd > 0 || me.koT > 0) continue;
+      const dir = me === A ? new THREE.Vector3(-nx, 0, -nz) : new THREE.Vector3(nx, 0, nz);
+      if (other.ab.aura > 0) { me.hitCd = 0.8; this.abilityHit(me, other, { dmg: 22, knock: 8, stun: 1, name: 'STORM CALL', dir }, true); }
+      else if (other.ab.bash > 0) { me.hitCd = 0.8; this.abilityHit(me, other, { dmg: 50, knock: 18, stun: 0.4, name: 'SHIELD BASH', dir }, true); }
+    }
+  }
+
+  /** An ability hit on a car this screen owns. */
+  private abilityHit(t: Car, by: Car, h: Hit, canReflect: boolean): HitResult {
+    if (!t.local || t.koT > 0 || t.shield > 0 || t.finished || t.ride > 0 || t.ab.phase > 0) return 'blocked';
+    const lp = this.lpOf(t);
+    if (canReflect && t.ab.reflect > 0 && by !== t) {
+      if (lp) { this.toast(lp, 'COUNTERED!', 'good'); this.haptic(t, 50, 0.5); }
+      return 'reflected';
+    }
+    if (t.ab.guard > 0 || t.ab.rage > 0) {
+      if (lp) { this.toast(lp, 'BLOCKED!', 'good'); this.haptic(t, 40, 0.4); }
+      return 'blocked';
+    }
+    t.armor -= h.dmg;
+    t.lastHitBy = by.id;
+    if (h.slow) t.ab.slow = Math.max(t.ab.slow, h.slow);
+    if (h.knock > 0) t.knock(h.dir, h.knock);
+    if (h.stun > 0 && t.ab.grip <= 0) t.stunned = Math.max(t.stunned, h.stun);
+    if (lp) {
+      lp.cam.shake = Math.max(lp.cam.shake, 0.7);
+      if (h.blind && lp === this.locals[0]) this.flash = Math.max(this.flash, h.blind);
+      this.haptic(t, [80, 40, 120], 0.8);
+    }
+    if (t.armor <= 0) { this.knockOut(t, by, h.dir.x, h.dir.z); return 'hit'; }
+    if (lp) this.toast(lp, `${h.name}!`, 'bad');
+    const blp = this.lpOf(by);
+    if (blp) { this.toast(blp, `HIT! ${t.style.name.toUpperCase()}`, 'good'); by.score += 60; }
+    else this.netSend({ t: 'abnote', id: t.id, by: by.id, n: h.name, name: t.style.name });
+    return 'hit';
+  }
+
+  private abilitySound(kind: 'missile' | 'zap' | 'boom' | 'whoosh' | 'shield' | 'blink', at: THREE.Vector3) {
+    const near = this.focusCar()?.pos ?? this.locals[0]?.cam.cam.position;
+    if (near && near.distanceToSquared(at) > 260 * 260) return;
+    if (kind === 'missile') this.sfx.missile();
+    else if (kind === 'zap') this.sfx.zap();
+    else if (kind === 'boom') this.sfx.boom();
+    else if (kind === 'whoosh') this.sfx.whoosh();
+    else if (kind === 'shield') this.sfx.shieldUp();
+    else this.sfx.blink();
+  }
+
+  /** Drink the Water of Life (on the screen that owns the car): ride Shai-Hulud. */
+  private startRide(car: Car) {
+    car.ride = RIDE_TIME;
+    car.water = MAX_WATER;
+    car.armor = car.armorMax;
+    car.stunned = 0;
+    car.wormImmune = RIDE_TIME + 2;
+    if (this.worm.target === car && this.isLeader) { this.worm.apply({ e: 'giveup' }, () => undefined); this.netSend({ t: 'worm', ev: { e: 'giveup' } }); }
+    this.netSend({ t: 'ride', id: car.id });
+    this.onRideStart(car);
+  }
+
+  /** Every screen: the worm rises under the car and the hero climbs on. */
+  private onRideStart(car: Car) {
+    car.ride = Math.max(car.ride, RIDE_TIME - 0.2);
+    car.rideStartAt = performance.now();
+    this.rides.start(car);
+    this.sfx.roar();
+    const lp = this.lpOf(car);
+    if (lp) {
+      this.toast(lp, 'WATER OF LIFE: RIDE SHAI-HULUD!', 'good');
+      lp.cam.shake = 0.9;
+      this.haptic(car, [120, 60, 300], 0.9);
+      car.score += 250;
+      if (lp === this.locals[0]) { this.rideMusic?.(); this.rideMusic = this.sfx.wormRide(RIDE_TIME); }
+    } else this.hud.toast(`${car.style.name.toUpperCase()} RIDES SHAI-HULUD!`, 'info');
+  }
+
+  /** The ride is over: straight back onto the wheels at full speed, no slowdown. */
+  private endRide(car: Car) {
+    car.ride = 0;
+    car.miniBoost = Math.max(car.miniBoost, 1.3); // keeps the worm's pace, then settles to normal top speed
+    car.wormImmune = Math.max(car.wormImmune, 2);
+    const lp = this.lpOf(car);
+    if (lp) {
+      this.toast(lp, 'BACK ON WHEELS', 'info');
+      if (lp === this.locals[0]) { this.rideMusic?.(); this.rideMusic = null; }
+    }
+  }
+
+  /** A riding worm swallows whatever is in front of it. Each screen checks only its own cars. */
+  private eatCheck() {
+    const head = new THREE.Vector3();
+    for (const r of this.cars) {
+      if (r.ride <= 0) continue;
+      this.rides.headOf(r, head);
+      for (const c of this.cars) {
+        if (!c.local || c === r || c.koT > 0 || c.shield > 0 || c.ride > 0 || c.ab.phase > 0 || c.finished) continue;
+        if ((c.pos.x - head.x) ** 2 + (c.pos.z - head.z) ** 2 > 7.5 * 7.5) continue;
+        const dir = c.pos.clone().sub(r.pos).setY(0).normalize();
+        if (c.ab.guard > 0 || c.ab.rage > 0) { c.knock(dir, 14); continue; } // shielded: thrown aside, not swallowed
+        c.knock(dir, 10);
+        this.knockOut(c, r, dir.x, dir.z, 'worm');
       }
     }
-    this.toast(lp, name.toUpperCase(), 'good');
-    this.sfx.spice();
-    this.haptic(car, 60, 0.5);
-    this.refreshPowerups();
   }
 
   /** A closing impact between A and B (n points from A to B). Damages whichever of them is local. */
@@ -1311,10 +1608,10 @@ export class Game {
     const aIn = A.vel.x * nx + A.vel.z * nz; // A's speed toward B
     const bIn = -(B.vel.x * nx + B.vel.z * nz); // B's speed toward A
     for (const [me, other, myIn, theirIn] of [[A, B, aIn, bIn], [B, A, bIn, aIn]] as const) {
-      if (!me.local || me.finished || me.hitCd > 0 || me.koT > 0 || me.shield > 0) continue;
+      if (!me.local || me.finished || me.hitCd > 0 || me.koT > 0 || me.shield > 0 || this.untouchable(me)) continue;
       // the car doing the hitting takes less of it
       const share = Math.min(1, Math.max(0.15, (Math.max(0, theirIn) + 1) / (Math.max(0, myIn) + Math.max(0, theirIn) + 2)));
-      const dmg = (impact - 7) * 4.5 * share * (other.boosting ? 1.6 : 1);
+      const dmg = (impact - 7) * 4.5 * share * (other.boosting ? 1.6 : 1) * this.ramMult(other);
       me.armor -= dmg;
       me.hitCd = 0.35;
       me.lastHitBy = other.id;
@@ -1326,17 +1623,15 @@ export class Game {
     }
   }
 
-  private knockOut(car: Car, by: Car | null, dx: number, dz: number, cause: 'ram' | 'worm' = 'ram') {
-    if (car.powerShield) { // Shield Generator: this knockout never happens
-      car.powerShield = false;
-      car.armor = Math.max(car.armor, 30);
-      car.shield = 1.5;
-      for (let k = 0; k < 30; k++) {
+  private knockOut(car: Car, by: Car | null, dx: number, dz: number, cause: KoCause = 'ram') {
+    if (cause !== 'fall' && this.untouchable(car)) { // shield up / raging / out of phase / riding a worm: it never lands
+      car.armor = Math.max(car.armor, 20);
+      for (let k = 0; k < 24; k++) {
         const a = Math.random() * Math.PI * 2;
         this.fx.emit(car.pos.x, car.pos.y + 1.2, car.pos.z, Math.cos(a) * 9, 2 + Math.random() * 4, Math.sin(a) * 9, SHIELD_GLOW, 1, 0.6, 0.6, { gravity: 0, drag: 2, grow: 0.8 });
       }
       const lp = this.lpOf(car);
-      if (lp) { this.toast(lp, 'SHIELD ABSORBED IT', 'good'); this.haptic(car, [60, 40, 120], 0.8); this.sfx.safe(); this.refreshPowerups(); }
+      if (lp) { this.toast(lp, 'BLOCKED!', 'good'); this.haptic(car, [60, 40, 120], 0.8); this.sfx.safe(); }
       return;
     }
     car.armor = 0;
@@ -1347,7 +1642,7 @@ export class Game {
   }
 
   /** Runs on every screen when any car is knocked out. */
-  private onKnockout(car: Car, by: Car | null, cause: 'ram' | 'worm' = 'ram') {
+  private onKnockout(car: Car, by: Car | null, cause: KoCause = 'ram') {
     this.sfx.clip('knockout');
     for (let k = 0; k < 40; k++) {
       const a = Math.random() * Math.PI * 2, v = 6 + Math.random() * 12;
@@ -1357,15 +1652,18 @@ export class Game {
     const victim = this.lpOf(car), hitter = by && this.lpOf(by);
     if (victim) {
       victim.cam.shake = 1.2;
-      this.toast(victim, cause === 'worm' ? 'THE WORM GOT YOU' : by ? `KNOCKED OUT BY ${by.style.name.toUpperCase()}` : 'KNOCKED OUT', 'bad');
+      this.toast(victim, cause === 'worm' ? 'THE WORM GOT YOU' : cause === 'fall' ? 'LOST IN THE RED CHASM' : by ? `KNOCKED OUT BY ${by.style.name.toUpperCase()}` : 'KNOCKED OUT', 'bad');
+      this.addHonour(car, -20);
+      this.scrape(car);
       this.haptic(car, [200, 60, 300], 1);
     }
     if (hitter && by) {
       by.score += 300;
       this.toast(hitter, `KNOCKOUT! ${car.style.name.toUpperCase()} IS OUT`, 'good');
+      this.addHonour(by, 10);
       this.haptic(by, [60, 40, 60], 0.7);
     }
-    if (!victim && !hitter) this.hud.toast(cause === 'worm' ? `The worm got ${car.style.name}` : `${by ? by.style.name : 'Someone'} knocked out ${car.style.name}`, 'info');
+    if (!victim && !hitter) this.hud.toast(cause === 'worm' ? `The worm got ${car.style.name}` : cause === 'fall' ? `${car.style.name} fell into the Red Chasm` : `${by ? by.style.name : 'Someone'} knocked out ${car.style.name}`, 'info');
   }
 
   /** Per-step knockout bookkeeping for a car this screen simulates. */
@@ -1390,6 +1688,7 @@ export class Game {
         const A = cars[a], B = cars[b];
         if (!A.local && !B.local) continue;
         if (A.koT > 0 || B.koT > 0 || A.shield > 0 || B.shield > 0) continue; // ghosts: no hits, no pushing
+        if (A.ab.phase > 0 || B.ab.phase > 0 || A.ride > 0 || B.ride > 0) continue; // out of phase / a worm (it eats instead)
         const dx = B.pos.x - A.pos.x, dz = B.pos.z - A.pos.z, dy = B.pos.y - A.pos.y;
         const d2 = dx * dx + dz * dz;
         const r = A.radius + B.radius;
@@ -1401,6 +1700,7 @@ export class Game {
         A.pos.x -= nx * overlap * shareA; A.pos.z -= nz * overlap * shareA;
         B.pos.x += nx * overlap * shareB; B.pos.z += nz * overlap * shareB;
         const rel = (B.vel.x - A.vel.x) * nx + (B.vel.z - A.vel.z) * nz;
+        if (this.phase === 'race') this.contactAbilities(A, B, nx, nz);
         if (rel < 0 && this.phase === 'race') this.ram(A, B, nx, nz, -rel);
         if (rel < 0) {
           const j = -rel * 0.8;
@@ -1430,6 +1730,7 @@ export class Game {
         const vn = car.vel.x * nx + car.vel.z * nz;
         if (vn < 0) {
           car.vel.x -= nx * vn * 1.4; car.vel.z -= nz * vn * 1.4;
+          if (vn < -4) this.scrape(car);
           if (vn < -12) {
             car.water -= 3;
             const lp = this.lpOf(car);
@@ -1453,6 +1754,7 @@ export class Game {
       const vn = (car.vel.x * rgt.x + car.vel.z * rgt.z) * sgn;
       if (vn > 0) {
         car.vel.x -= rgt.x * sgn * vn * 1.5; car.vel.z -= rgt.z * sgn * vn * 1.5;
+        if (vn > 3) this.scrape(car);
         car.vel.x *= 0.96; car.vel.z *= 0.96;
         for (let q = 0; q < 6; q++) this.fx.emit(car.pos.x + rgt.x * sgn * 2, car.pos.y + 0.8, car.pos.z + rgt.z * sgn * 2, (Math.random() - 0.5) * 8, Math.random() * 5, (Math.random() - 0.5) * 8, SPICE_GLOW, 1, 0.25, 0.35, { gravity: 16 });
         const lp = this.lpOf(car);
@@ -1537,27 +1839,28 @@ export class Game {
         if (dx * dx + dz * dz + dy * dy > 10) continue;
         it.respawn = 7;
         car.spice = Math.min(MAX_SPICE, car.spice + 9);
-        if (this.lpOf(car)) { this.sfx.spice(); car.score += 5; this.haptic(car, 15, 0.15); }
+        if (this.lpOf(car)) { this.sfx.spice(); car.score += 5; this.haptic(car, 15, 0.15); this.addHonour(car, 0.25); }
         for (let k = 0; k < 18; k++) this.fx.emit(it.pos.x, it.pos.y, it.pos.z, (Math.random() - 0.5) * 10, Math.random() * 8, (Math.random() - 0.5) * 10, SPICE_GLOW, 1, 0.5 + Math.random() * 0.5, 0.7, { gravity: 10, grow: 0.5 });
         break;
       }
     }
-    for (const w of this.waters) {
+    for (const w of this.waterCaches) {
       if (w.respawn > 0) continue;
       for (const car of this.cars) {
-        if (!car.local) continue;
-        const dx = car.pos.x - w.pos.x, dz = car.pos.z - w.pos.z;
-        if (dx * dx + dz * dz > 12) continue;
-        w.respawn = 14;
+        if (!car.local || car.koT > 0 || car.water > MAX_WATER - 5) continue;
+        const dx = car.pos.x - w.pos.x, dz = car.pos.z - w.pos.z, dy = car.pos.y + 1 - w.pos.y;
+        if (dx * dx + dz * dz + dy * dy > 14) continue;
+        w.respawn = 18;
         w.mesh.visible = false;
-        car.water = Math.min(MAX_WATER, car.water + 35);
+        car.water = Math.min(MAX_WATER, car.water + WATER_REFILL);
         const lp = this.lpOf(car);
-        if (lp) { this.sfx.water(); this.toast(lp, '+WATER', 'info'); this.haptic(car, 30, 0.3); }
-        for (let k = 0; k < 24; k++) this.fx.emit(w.pos.x, w.pos.y, w.pos.z, (Math.random() - 0.5) * 8, Math.random() * 10, (Math.random() - 0.5) * 8, WATER_GLOW, 1, 0.6, 0.9, { gravity: 14, grow: 0.6 });
+        if (lp) { this.sfx.water(); this.toast(lp, `WATER +${WATER_REFILL}`, 'good'); this.haptic(car, 40, 0.3); }
+        for (let k = 0; k < 30; k++) this.fx.emit(w.pos.x, w.pos.y, w.pos.z, (Math.random() - 0.5) * 9, Math.random() * 10, (Math.random() - 0.5) * 9, WATER_GLOW, 1, 0.6, 0.9, { gravity: 10, grow: 0.5 });
         break;
       }
     }
   }
+
 
   /** Name the track section as this screen's player enters it. */
   private sectionBanner() {
@@ -1631,6 +1934,7 @@ export class Game {
   }
 
   private wormHit(car: Car) {
+    if (car.ride > 0 || car.ab.phase > 0) return;
     car.heat = 0;
     car.wormImmune = 3;
     const lp = this.lpOf(car);
@@ -1655,6 +1959,7 @@ export class Game {
       this.toast(lp, 'SAFE ON ROCK', 'good');
       this.sfx.safe();
       car.score += 150;
+      this.addHonour(car, 20, 'ESCAPED THE WORM');
       lp.hunted = false;
     }
   }
@@ -1703,6 +2008,7 @@ export class Game {
       if (lp.car && !lp.wasHit && lp.breachDist < 35 && this.phase === 'race') {
         lp.car.score += 200;
         this.toast(lp, 'NEAR MISS +200', 'good');
+        this.addHonour(lp.car, 15);
       }
       lp.hunted = false;
     }
@@ -1735,6 +2041,9 @@ export class Game {
       this.settleHunts();
       this.animatePickups(dt);
       this.carEffects(dt);
+      this.abilities.tick(dt, this.phase === 'race');
+      this.rides.update(dt, this.time, this.cars, this.focusCar()?.pos ?? this.locals[0]?.cam.cam.position ?? new THREE.Vector3());
+      this.trials.update(dt);
       this.ambientSand(dt);
       this.fx.update(dt);
       this.tracks.update(dt);
@@ -1764,17 +2073,18 @@ export class Game {
       }
       lp.cam.danger += (danger - lp.cam.danger) * Math.min(1, 5 * dt);
       const mode = this.phase === 'results' ? 'orbit' : this.phase === 'countdown' ? 'swoop' : 'chase';
+      const tr = car && this.trialState.get(car);
+      lp.cam.trial += ((tr && !tr.judged ? 1 : 0) - lp.cam.trial) * Math.min(1, 2.5 * dt); // frame the incoming worm
       lp.cam.update(dt, car, this.world, mode, Math.max(0, (this.countT - 0.6) / 3.6));
     }
     const view = this.locals[0]?.cam.cam;
     if (view) this.env.update(view, this.selecting ? this.showroom.spot : this.focusCar()?.pos ?? view.position, this.time);
     this.updateHud();
     this.boostRumble();
-    if (this.phase === 'race' && Math.floor(this.time * 2) !== this.pupTick) { this.pupTick = Math.floor(this.time * 2); this.refreshPowerups(); }
     const p = this.player;
     const lobbyCar = this.phase === 'lobby' && !this.selecting ? this.focusCar() : undefined;
     if (lobbyCar) this.sfx.engine(lobbyCar.speed, lobbyCar.boosting, true, 0.45); // the attract race, quietly
-    else this.sfx.engine(p?.speed ?? 0, !!p?.boosting, !this.selecting && (this.phase === 'race' || this.phase === 'countdown'));
+    else this.sfx.engine(p?.speed ?? 0, !!p?.boosting, !this.selecting && (this.phase === 'race' || this.phase === 'countdown') && !(p && p.ride > 0)); // no engine on a worm
     this.sfx.rumble(this.locals[0]?.cam.danger ?? 0);
     // broadcast my cars ~20x/s
     const now = performance.now();
@@ -1837,10 +2147,13 @@ export class Game {
       }
     });
     this.spice.mesh.instanceMatrix.needsUpdate = true;
-    for (const w of this.waters) {
+    for (const w of this.waterCaches) {
       if (w.respawn > 0) { w.respawn -= dt; if (w.respawn <= 0) w.mesh.visible = true; continue; }
-      w.mesh.rotation.y = now * 1.2;
-      w.mesh.position.y = w.pos.y + Math.sin(now * 2.5) * 0.25;
+      w.mesh.rotation.y = now * 1.4;
+      w.mesh.position.y = w.pos.y + Math.sin(now * 2.2) * 0.3;
+      if (Math.random() < 0.25 && w.pos.distanceToSquared(near) < 160 * 160) {
+        this.fx.emit(w.pos.x + (Math.random() - 0.5) * 1.2, w.pos.y, w.pos.z + (Math.random() - 0.5) * 1.2, 0, 1.5 + Math.random(), 0, WATER_GLOW, 0.9, 0.35, 1.2, { gravity: -0.4, grow: 0.6 });
+      }
     }
   }
 
@@ -2064,8 +2377,9 @@ export class Game {
       pos: car ? ranked.indexOf(car) + 1 : 0, total: this.cars.length,
       lap: car ? Math.max(1, Math.min(car.lap, LAPS)) : 1, laps: LAPS, time: this.raceTime,
       speed: car?.speed ?? 0, spice: car?.spice ?? 0, water: Math.max(0, car?.water ?? 0), heat: car?.heat ?? 0,
-      boosting: !!car?.boosting, danger: lp.cam.danger, armor: car ? (car.armor / car.armorMax) * 100 : MAX_ARMOR, ko: (car?.koT ?? 0) > 0,
+      boosting: !!car?.boosting, danger: car && this.trialState.has(car) ? Math.min(1, this.trialState.get(car)!.t / CALL_TIME) : lp.cam.danger, armor: car ? (car.armor / car.armorMax) * 100 : MAX_ARMOR, ko: (car?.koT ?? 0) > 0,
       order: ranked.map((c) => this.cars.indexOf(c)),
+      honour: car?.honour ?? 0,
     };
   }
 
@@ -2077,6 +2391,17 @@ export class Game {
   }
 
   private updateHud() {
+    const c0 = this.locals[0]?.car;
+    if (c0 && !this.selecting && (this.phase === 'race' || this.phase === 'countdown')) {
+      const def = ABILITIES[c0.hero.id], a = c0.ab;
+      this.hud.setAbility({
+        icon: abilityIcon(c0.hero), atk: def.atk.name, def: def.def.name, charge: a.charge, ready: this.abilities.ready(c0),
+        active: a.guard > 0 || a.phase > 0 || a.reflect > 0 || a.rage > 0 || a.aura > 0 || a.speed > 0 || a.bash > 0,
+        ride: c0.ride > 0 ? c0.ride / RIDE_TIME : 0, color: c0.hero.livery.glow,
+        thumper: this.phase === 'race' && c0.honour >= HONOUR_MAX && !this.trialState.has(c0) && c0.ride <= 0,
+      });
+    } else this.hud.setAbility(null);
+    this.hud.setTrial(c0 && this.phase === 'race' ? this.trialHud(c0) : null);
     if (this.phase === 'lobby' || this.selecting) return;
     this.locals.forEach((lp, i) => this.hud.update(this.playerState(lp), i));
     const mm = this.minimapData();

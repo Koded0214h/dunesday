@@ -1,7 +1,7 @@
 import { emptyInput, type CarInput } from './car';
 import { TiltSteer } from '../tilt';
 
-export type Action = 'start' | 'reset' | 'pause';
+export type Action = 'start' | 'reset' | 'pause' | 'attack' | 'defend' | 'thumper';
 
 /** What a phone controller sends (see controller.ts). */
 export interface RemoteInput { s: number; g?: number; b: number; d: number; x: number; a?: number }
@@ -31,6 +31,9 @@ export class InputManager {
       if (e.code === 'Enter') this.fire('start');
       if (e.code === 'KeyR') this.fire('reset');
       if (e.code === 'Escape' || e.code === 'KeyP') this.fire('pause');
+      if (e.code === 'KeyQ') this.fire('attack'); // hero ability: offence
+      if (e.code === 'KeyE') this.fire('defend'); // hero ability: defence
+      if (e.code === 'KeyT') this.fire('thumper'); // plant the thumper (at full honour)
       if (['Space', 'ArrowUp', 'ArrowDown'].includes(e.code)) e.preventDefault();
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -124,9 +127,14 @@ export class InputManager {
       if (p.buttons[5]?.pressed || p.buttons[1]?.pressed) i.drift = true;
       if (p.buttons[2]?.pressed || p.buttons[4]?.pressed) i.boost = true;
       const startNow = !!p.buttons[9]?.pressed, resetNow = !!p.buttons[3]?.pressed;
+      const atkNow = !!p.buttons[12]?.pressed, defNow = !!p.buttons[13]?.pressed; // d-pad up / down
+      const thumpNow = !!p.buttons[14]?.pressed || !!p.buttons[15]?.pressed; // d-pad left / right
       if (startNow && !this.padPrev[9]) this.fire('start');
       if (resetNow && !this.padPrev[3]) this.fire('reset');
-      this.padPrev[9] = startNow; this.padPrev[3] = resetNow;
+      if (atkNow && !this.padPrev[12]) this.fire('attack');
+      if (defNow && !this.padPrev[13]) this.fire('defend');
+      if (thumpNow && !this.padPrev[14]) this.fire('thumper');
+      this.padPrev[9] = startNow; this.padPrev[3] = resetNow; this.padPrev[12] = atkNow; this.padPrev[13] = defNow; this.padPrev[14] = thumpNow;
       break;
     }
 

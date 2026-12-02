@@ -58,14 +58,10 @@ if (game.isTouch) {
   });
 }
 
-// ---- Account + power-up shop --------------------------------------------------
+// ---- Account -----------------------------------------------------------------
 const account = new Account(ui.querySelector('.menu') as HTMLElement);
 account.toast = (text, kind) => hud.toast(text, kind);
-account.onChange = (me) => {
-  if (me.user) game.setName(me.user.username);
-  game.setPowerups(account.items, me.user ? me.inventory : {}); // the race tray shows what this account holds
-};
-game.spendPowerup = (id) => account.use(id);
+account.onChange = (me) => { if (me.user) game.setName(me.user.username); };
 
 let hosts: string[] = [];
 let hostIdx = 0;

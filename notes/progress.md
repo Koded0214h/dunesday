@@ -177,6 +177,32 @@ A playable 3D desert kart racer runs in the browser. Your phone is the controlle
 - **Multiplayer:** spice blows stay on the wall clock and only launch each screen's own cars; the harvester cycle and the riding worm also run off the wall clock so every screen sees the same thing. On the Low tier the riding worm reshapes every 3rd frame, scenery particles drop to 40% and one thopter is hidden.
 - **Fixes:** each rock style gets its own shader program (they were sharing one, so concrete rendered as canyon rock); paving no longer bleeds onto sand sections; driver chip filled at startup and shown in the hero's accent colour; arrow keys step the driver grid once per press.
 
+## 2f. Update (2026-12-02): hero abilities + the Water of Life
+- **Account power-ups removed** (shop, `/api/shop*`, `/api/inventory/use`, the `inventory` table, the POWER-UPS sheet and the race tray). Accounts/sign-in stay. Existing databases keep their old `inventory` table harmlessly.
+- **Hero abilities** (`src/game/abilities.ts`): one charge dial per car (left side, ~18 s to fill, 35% head start at GO), spent on ATTACK (Q / d-pad up / button) or DEFEND (E / d-pad down / button). 13 heroes × 2 moves: homing projectiles (missiles, ricocheting shield, arrow, sting dart, heavy shield), area hits (lightning, shockwave, solar flare cone, arm slam), hazards (mines, smoke), self buffs (guard, phase/cloak, aura, rage, bash charge, speed, grip, reflect), blink.
+  - Net: the user's screen picks targets and broadcasts `{t:'ab'}`; every screen plays it out. Hits are decided only by the screen owning the target (`abilityHit`), which broadcasts `{t:'abfx'}` (projectile/mine resolved, ricochet target) and `{t:'abnote'}` (tell the attacker). Reflected hits on a remote attacker go as `{t:'abhit'}`.
+  - Statuses live on `car.ab` and count down on every screen. Guard/rage/phase/riding make a car untouchable (rams, knockouts, ability hits); rage/bash triple ram damage; auras and bashes hit on contact.
+  - AI spends a full charge: defend when hunted/targeted/low armour, attack when someone is in range.
+- **Water of Life** (`src/game/ride.ts`): water canisters replaced by two vials per lap hidden in rings of spice (respawn 38 s). Drinking one = ride a sandworm for 12 s (`car.ride`): faster surface model, untouchable, worm-immune, eats any local car within 7.5 m of the mouth (knockout credited to the rider). The car keeps simulating; the model is swapped for a worm + the hero in a riding pose with maker hooks. Ends with a mini-boost so there's no slowdown. Synced by `{t:'ride'}` + a snapshot flag (bit 256). Water now only drains on open sand (0.8/s).
+- **Only humans can drink the Water of Life** (`car.human`); when someone on another screen starts a ride, the vial near them disappears here too.
+- **Ride music:** `Sfx.wormRide` plays `public/sfx/worm-ride.{mp3,m4a,ogg,wav}` if present, from `start` seconds at `volume` (read from `public/sfx/worm-ride.json`). These files are gitignored (each player brings their own). Otherwise an original synthesised piece plays: brass hits, taiko, a choir moving i–VI–VII–i, and a solo voice that climbs over a climax at ~7 s. The car engine is silent while riding.
+- **Service worker fix:** `/sfx/*` was cache-first and cached the dev server's HTML fallback for missing files, so a track added later never played. It now never caches `text/html` for assets and never caches `/sfx/worm-ride*`. Cache bumped to `dunesday-v2`.
+- **Sandworm model rewrite** (`src/game/wormModel.ts`; `worm.ts` re-exports it): a denser tube with deep overlapping armour rings, a procedural skin (plates, seams, occlusion, sand caked in patches, a paler belly, raw flesh inside), lips, three armoured lobes lined with curved baleen teeth, and a short glowing gullet. Teeth are anchored at their base (they used to poke out through the shells). Normals are computed analytically (about 0.3 ms per worm per frame on an M-series Mac).
+- **Rider fix:** the riding hero's orientation is set as yaw/pitch/roll directly. lookAt plus overwriting `rotation.z` flipped the figure upside down (buried in the worm) for some headings.
+
+## 2g. Update (2026-12-02): the Maker Trial and a harder, longer track
+- **Water of Life is earned, not collected.** The ground vials are gone. Real players fill `car.honour` (0–100) on their own screen via `addHonour` (big air on landing, the chasm, clean gauntlet runs, worm escapes, near misses, knockouts, +0.25 per spice; −20 when knocked out). At 100 on open sand, `beginTrial`: a thumper plus a wormsign bulge (`trial.ts`, drawn on every screen via `{t:'trial', id, st:'begin'|'end'}`). It arrives at `CALL_TIME` (6 s); attack/defend within ±`HOOK_WINDOW` (0.2 s) of arrival = `startRide`. Early (once the ring is up) or late = swallowed (worm knockout). Fleeing to rock or being knocked out ends it too, and honour drops back to 15/30/50. While a trial runs the ability buttons are the hook, the hunting worm leaves you alone, and other toasts are held.
+- **Water caches** (`WATER_AT`, +35, all cars) replace the vials as the only water refill.
+- **Track v2 (2,509 m, was 1,986 m)**: new control points; every control-point reference in dune.ts/props.ts/world.ts was renumbered. New sections in `SECTIONS` carry `tip`, `gauntlet`, `rough`. Hard parts:
+  - False Wall switchbacks (11–12 m hairpins), with rock fins between the legs (colliders) to stop cuts.
+  - Boulder slalom in the Broken Land: pairs of boulders blocking alternate halves of the road.
+  - Habbanya Ridge: a rough road (part of the raw terrain kept), two kickers, and `RIDGE` raised 6 m with a 9 m shoulder (`track.shoulder`) so falling off is steep.
+  - The Red Chasm (`CHASM`): a lip, a 24 m gap, the floor 11 m down (`track.pit`). Dropping below the far lip while over the gap = knockout (`'fall'`), respawning 60 m back. You need about 100 km/h to clear it; AI fall about 1 time in 10.
+  - Shield Wall chicanes (12 m radius, 8.5 m half-width).
+  - Crashed ornithopters (colliders, smoke) on three fast stretches, and rock massifs inside the Habbanya loop.
+- **Physics tweak:** the first contact on landing takes at most 2 m/s of upward speed (`car.ts`). It used to fling cars up to 18 m/s when they touched down onto higher ground, such as the far wall of the chasm.
+- Canyon wall ribbons now hug the inside of tight bends (curvature clamp + no noise), so they don't fold into shards.
+
 ## 3. Known edge cases (original list: most are fixed, see §2b; still open is marked ⏳)
 
 **Race / lap logic**

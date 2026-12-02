@@ -743,3 +743,48 @@ export function buildFremen(seed: number, pose: 'watch' | 'hooks' = 'watch') {
   root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
   return root;
 }
+
+// ---------------------------------------------------------------------------
+// Ability props + worm riding
+// ---------------------------------------------------------------------------
+
+/** A shield on its own (thrown by Captain Valor / Agent Valor). Face is +Y. */
+export function shieldMesh(kind: 'valor' | 'agent' | 'guardsman', r = 0.55) {
+  const m = shield(kind, r);
+  m.userData.keep = true;
+  return m;
+}
+
+/**
+ * A hero standing on a sandworm's back the way the Fremen do: wide stance, knees bent, leaning back
+ * against two maker hooks planted in the worm, cape streaming behind.
+ */
+export function buildRider(hero: Hero): HeroFigure {
+  const d = DRESS[hero.id]('stand');
+  const r = d.rig;
+  r.hips.position.y -= 0.14;
+  r.spine.rotation.x = -0.22;
+  r.neck.rotation.x = 0.12;
+  for (const s of [0, 1]) {
+    const side = s === 0 ? 1 : -1;
+    r.hip[s].rotation.set(-0.42 + (s ? 0.5 : 0), 0, side * 0.3); // one foot forward, one back
+    r.knee[s].rotation.x = 0.75;
+    r.foot[s].rotation.x = -0.3;
+    r.sh[s].rotation.set(-1.15, 0, side * 0.32);
+    r.el[s].rotation.set(-0.3, 0, 0);
+    // a maker hook in each hand, driven into the worm ahead
+    const pole = new THREE.Group();
+    pole.add(M(cy(0.016, 0.016, 2.4, 6), leather('#5a4630'), 0, -0.9, 0));
+    const hook = new THREE.TorusGeometry(0.13, 0.016, 6, 12, Math.PI * 1.2);
+    pole.add(M(hook, metal('#8d9096'), 0, -2.1, 0.1));
+    pole.rotation.x = 0.9;
+    pole.userData.keep = true;
+    r.hand[s].add(pole);
+  }
+  if (r.cape) r.cape.rotation.x = 1.15;
+  mergeRig(r.root);
+  const root = new THREE.Group();
+  root.add(r.root);
+  root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+  return { root, rig: r };
+}

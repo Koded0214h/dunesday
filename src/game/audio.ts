@@ -1,3 +1,10 @@
+type Vowel = 'aah' | 'ooh';
+/** Formants [Hz, Q, gain] for a sung vowel. */
+const VOWELS: Record<Vowel, [number, number, number][]> = {
+  aah: [[850, 6, 1], [1220, 8, 0.6], [2810, 10, 0.32]],
+  ooh: [[350, 6, 1], [720, 8, 0.4], [2500, 10, 0.12]],
+};
+
 /** Synthesised audio (engine drone, worm rumble, wind, blips) plus a few recorded clips. */
 /** Overall volume. */
 const MASTER = 0.75;
@@ -22,6 +29,7 @@ export class Sfx {
     this.master.gain.value = MASTER;
     this.master.connect(ctx.destination);
     void this.load('knockout', '/sfx/knockout.m4a');
+    void this.loadRideTrack(); // optional: your own track replaces the synthesised one
 
     // Engine: two detuned saws through a low-pass
     this.engFilter = ctx.createBiquadFilter();
@@ -101,9 +109,25 @@ export class Sfx {
   private clipSrc = new Map<string, AudioBufferSourceNode>();
   private async load(name: string, url: string) {
     try {
-      const buf = await (await fetch(url)).arrayBuffer();
-      this.clips.set(name, await this.ctx!.decodeAudioData(buf));
-    } catch { /* missing or undecodable: stay silent */ }
+      const r = await fetch(url);
+      if (!r.ok || (r.headers.get('content-type') ?? '').includes('text/html')) return false; // the dev server answers a missing file with the page
+      this.clips.set(name, await this.ctx!.decodeAudioData(await r.arrayBuffer()));
+      return true;
+    } catch { return false; /* missing or undecodable: stay silent */ }
+  }
+
+  /** Where the worm-ride track starts (seconds) and how loud it plays. From public/sfx/worm-ride.json. */
+  private rideCfg = { start: 0, volume: 1 };
+  private async loadRideTrack() {
+    for (const ext of ['mp3', 'm4a', 'ogg', 'wav']) if (await this.load('wormride', `/sfx/worm-ride.${ext}`)) break;
+    try {
+      const r = await fetch('/sfx/worm-ride.json');
+      if (r.ok && (r.headers.get('content-type') ?? '').includes('json')) {
+        const c = await r.json() as { start?: unknown; volume?: unknown };
+        if (typeof c.start === 'number' && c.start >= 0) this.rideCfg.start = c.start;
+        if (typeof c.volume === 'number' && c.volume > 0) this.rideCfg.volume = Math.min(3, c.volume);
+      }
+    } catch { /* no settings: play from the top */ }
   }
   /** Play a recorded clip. A clip already playing restarts instead of stacking. */
   clip(name: string, vol = 1) {
@@ -127,4 +151,306 @@ export class Sfx {
   count(final: boolean) { this.blip(final ? 880 : 440, final ? 0.5 : 0.18, 'square', 0.1); }
   lap() { this.blip(660, 0.15, 'triangle', 0.1); setTimeout(() => this.blip(990, 0.25, 'triangle', 0.1), 120); }
   safe() { this.blip(330, 0.3, 'sine', 0.1, 330); }
+
+  // ---- hero abilities ---------------------------------------------------------------------
+  /** Filtered noise burst: whooshes, blasts, crackles. */
+  private noise(dur: number, freq: number, q: number, vol: number, sweep = 0) {
+    if (!this.ctx || this.muted) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const buf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * dur), ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = q;
+    f.frequency.setValueAtTime(freq, t);
+    if (sweep) f.frequency.exponentialRampToValueAtTime(Math.max(40, freq + sweep), t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(f).connect(g).connect(this.master);
+    src.start(t);
+  }
+  /** A thumper striking the sand: a deep, dry thud. */
+  thump() {
+    if (!this.ctx || this.muted) return;
+    this.drum(this.master, this.ctx.currentTime, 0.7, 'low', []);
+  }
+  whoosh() { this.noise(0.5, 600, 1.2, 0.5, 2400); }
+  missile() { this.noise(0.9, 900, 0.8, 0.35, -500); this.blip(220, 0.6, 'sawtooth', 0.05, 400); }
+  boom() { this.noise(0.8, 160, 0.7, 0.9, -110); this.blip(60, 0.7, 'sine', 0.3, -30); }
+  zap() { this.noise(0.35, 3200, 2, 0.4, -2000); this.blip(1200, 0.18, 'square', 0.06, -900); }
+  shieldUp() { this.blip(440, 0.5, 'sine', 0.1, 440); this.blip(660, 0.6, 'triangle', 0.06, 660); }
+  blink() { this.blip(1500, 0.25, 'sine', 0.1, -1300); this.noise(0.25, 2400, 3, 0.2, 2000); }
+
+  // ---- the worm ride ------------------------------------------------------------------------
+  private impulse(sec: number, decay: number) {
+    const ctx = this.ctx!;
+    const len = Math.floor(ctx.sampleRate * sec);
+    const b = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = b.getChannelData(ch);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len) ** decay;
+    }
+    return b;
+  }
+
+  /**
+   * Music while riding a sandworm.
+   * Your own track wins: drop it at public/sfx/worm-ride.mp3 (or .m4a/.ogg/.wav), and put
+   * {"start": 95} in public/sfx/worm-ride.json to jump straight to the part you want.
+   * Otherwise an original desert-epic piece is synthesised: a brass hit, war drums, a choir
+   * moving i–VI–VII–i, and a solo voice that climbs and soars over the climax.
+   * Returns a stop function (fades out).
+   */
+  wormRide(dur: number): () => void {
+    const ctx = this.ctx;
+    if (!ctx || this.muted) return () => {};
+    const t0 = ctx.currentTime + 0.05, end = t0 + dur + 1;
+    const srcs: AudioScheduledSourceNode[] = [];
+    const bus = ctx.createGain();
+    const custom = this.clips.get('wormride');
+    if (custom) {
+      // play it as-is: no reverb, a short fade in so it lands on the moment
+      const { start, volume } = this.rideCfg;
+      const s = ctx.createBufferSource();
+      s.buffer = custom;
+      const from = start < custom.duration - 1 ? start : 0;
+      if (custom.duration - from < dur + 1) { s.loop = true; s.loopStart = from; s.loopEnd = custom.duration; }
+      bus.gain.setValueAtTime(0.0001, t0);
+      bus.gain.exponentialRampToValueAtTime(volume, t0 + 0.35);
+      s.connect(bus).connect(this.master);
+      s.start(t0, from);
+      srcs.push(s);
+    } else {
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -14; comp.ratio.value = 4; comp.attack.value = 0.01; comp.release.value = 0.25;
+      bus.gain.setValueAtTime(0.0001, t0);
+      bus.gain.exponentialRampToValueAtTime(0.85, t0 + 0.15);
+      bus.connect(comp).connect(this.master);
+      const rev = ctx.createConvolver();
+      rev.buffer = this.impulse(4.2, 2.0);
+      const wet = ctx.createGain();
+      wet.gain.value = 0.55;
+      bus.connect(rev).connect(wet).connect(comp);
+      const k = dur / 12, T = (x: number) => t0 + x * k; // the piece is written for 12 s and stretches to fit
+      const CL = 7.2; // the climax
+
+      // brass hits: at the eruption and at the climax
+      this.braam(bus, T(0), 2.8, 0.42, srcs);
+      this.braam(bus, T(CL), 3.6, 0.5, srcs);
+
+      // drone: low open fifths
+      for (const [f, v] of [[36.71, 0.12], [55, 0.09], [73.42, 0.04]] as const) {
+        const o = ctx.createOscillator();
+        o.type = 'sawtooth';
+        o.frequency.value = f;
+        o.detune.value = (Math.random() - 0.5) * 14;
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(180, t0);
+        lp.frequency.linearRampToValueAtTime(420, T(CL));
+        const g = ctx.createGain();
+        g.gain.value = v;
+        o.connect(lp).connect(g).connect(bus);
+        o.start(t0); o.stop(end + 1.5);
+        srcs.push(o);
+      }
+
+      // war drums: steady, then a roll that builds into the climax, then everything
+      const beat = 0.43;
+      for (let n = 0, t = T(0.35); t < t0 + dur - 0.3; n++, t += beat) {
+        const x = (t - t0) / k;
+        if (x < CL - 1.8) {
+          this.drum(bus, t, n % 4 === 0 ? 0.95 : n % 2 === 0 ? 0.55 : 0.3, 'low', srcs);
+          if (n % 4 === 3) this.drum(bus, t + beat / 2, 0.35, 'tom', srcs);
+        } else if (x < CL) {
+          for (let j = 0; j < 4; j++) this.drum(bus, t + (j * beat) / 4, 0.25 + 0.6 * ((x - (CL - 1.8)) / 1.8), j % 2 ? 'tom' : 'mid', srcs);
+        } else {
+          this.drum(bus, t, n % 2 === 0 ? 1 : 0.7, 'low', srcs);
+          this.drum(bus, t + beat / 2, 0.45, 'tom', srcs);
+          if (n % 2) this.drum(bus, t + beat * 0.75, 0.3, 'mid', srcs);
+        }
+      }
+      this.drum(bus, T(CL), 1.3, 'low', srcs);
+      this.riser(bus, T(CL - 2.4), T(CL), 0.22, srcs);
+
+      // the choir: Dm – Bb – C – Dm, "ooh" until the climax, then it opens to "aah"
+      const D3 = 146.83, A3 = 220, D4 = 293.66, F4 = 349.23, Bb2 = 116.54, F3 = 174.61, C3 = 130.81, G3 = 196, C4 = 261.63, E4 = 329.63, A4 = 440;
+      const chords: [number, number[]][] = [[0.3, [D3, A3, D4, F4]], [3.4, [Bb2, F3, D4, F4]], [5.4, [C3, G3, C4, E4]], [CL, [D3, A3, D4, A4]]];
+      for (let v = 0; v < 4; v++) {
+        this.voice(bus, chords.map(([x, c]) => [T(x), c[v], 0.25] as [number, number, number]), T(0.3), t0 + dur, v === 0 ? 0.07 : 0.055, srcs,
+          { ensemble: 3, vibrato: 0.006, vowelAt: T(CL), from: 'ooh', to: 'aah', attack: 1.2 });
+      }
+
+      // the solo voice: holds, swells upward, falls back, climbs and soars over the climax
+      const D5 = 587.33, E5 = 659.25, F5 = 698.46, G4 = 392;
+      this.voice(bus, [
+        [T(0.5), D4, 0], [T(1.8), D4, 0], [T(2.6), A4, 0.8], [T(3.5), A4, 0], [T(3.9), G4, 0.35], [T(4.3), F4, 0.3],
+        [T(4.9), F4, 0], [T(5.6), A4, 0.7], [T(6.0), A4, 0], [T(CL), D5, 1.2], [T(8.6), D5, 0], [T(9.2), F5, 0.6],
+        [T(9.9), F5, 0], [T(10.4), E5, 0.4], [T(10.9), E5, 0], [T(11.5), D5, 0.5],
+      ], T(0.5), t0 + dur, 0.17, srcs, { ensemble: 1, vibrato: 0.016, from: 'aah', to: 'aah', attack: 0.9 });
+    }
+    return () => {
+      const now = ctx.currentTime;
+      bus.gain.cancelScheduledValues(now);
+      bus.gain.setValueAtTime(Math.max(0.0001, bus.gain.value), now);
+      bus.gain.exponentialRampToValueAtTime(0.0001, now + 1.4);
+      for (const s of srcs) { try { s.stop(now + 1.5); } catch { /* already stopped */ } }
+    };
+  }
+
+  /** A low brass "braam": detuned saws, gritty, the filter opening then closing. */
+  private braam(out: AudioNode, t: number, dur: number, vol: number, srcs: AudioScheduledSourceNode[]) {
+    const ctx = this.ctx!;
+    const lp = ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.Q.value = 2;
+    lp.frequency.setValueAtTime(140, t);
+    lp.frequency.exponentialRampToValueAtTime(1500, t + 0.35);
+    lp.frequency.exponentialRampToValueAtTime(260, t + dur);
+    const shaper = ctx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) { const x = i / 128 - 1; curve[i] = Math.tanh(x * 2.4); }
+    shaper.curve = curve;
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.07);
+    g.gain.exponentialRampToValueAtTime(vol * 0.5, t + 0.8);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    for (const f of [36.71, 36.71, 73.42, 73.42, 110]) {
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.value = f;
+      o.detune.value = (Math.random() - 0.5) * 22;
+      o.connect(shaper);
+      o.start(t); o.stop(t + dur + 0.1);
+      srcs.push(o);
+    }
+    shaper.connect(lp).connect(g).connect(out);
+  }
+
+  private noiseBuf: AudioBuffer | null = null;
+  private whiteNoise() {
+    const ctx = this.ctx!;
+    if (!this.noiseBuf) {
+      this.noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+      const d = this.noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    const s = ctx.createBufferSource();
+    s.buffer = this.noiseBuf;
+    s.loop = true;
+    return s;
+  }
+
+  /** Taiko-style drums: a pitched thump plus a slap of noise. */
+  private drum(out: AudioNode, t: number, vol: number, kind: 'low' | 'mid' | 'tom', srcs: AudioScheduledSourceNode[]) {
+    const ctx = this.ctx!;
+    const [f0, f1, dec, slap] = kind === 'low' ? [95, 34, 0.6, 0.25] : kind === 'mid' ? [150, 70, 0.32, 0.4] : [230, 120, 0.2, 0.5];
+    const o = ctx.createOscillator();
+    o.type = 'sine';
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(f1, t + dec * 0.7);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dec);
+    o.connect(g).connect(out);
+    o.start(t); o.stop(t + dec + 0.05);
+    const n = this.whiteNoise();
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = f0 * 6;
+    bp.Q.value = 0.9;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, t);
+    ng.gain.exponentialRampToValueAtTime(vol * slap, t + 0.004);
+    ng.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+    n.connect(bp).connect(ng).connect(out);
+    n.start(t, Math.random()); n.stop(t + 0.12);
+    srcs.push(o, n);
+  }
+
+  /** Rising wind of noise into a hit. */
+  private riser(out: AudioNode, t: number, until: number, vol: number, srcs: AudioScheduledSourceNode[]) {
+    const ctx = this.ctx!;
+    const n = this.whiteNoise();
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.4;
+    bp.frequency.setValueAtTime(300, t);
+    bp.frequency.exponentialRampToValueAtTime(7000, until);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, until - 0.05);
+    g.gain.exponentialRampToValueAtTime(0.0001, until + 0.12);
+    n.connect(bp).connect(g).connect(out);
+    n.start(t); n.stop(until + 0.2);
+    srcs.push(n);
+  }
+
+  /**
+   * A sung line on a vowel: sawtooth(s) shaped by vowel formants, gliding between notes.
+   * `notes` = [time, frequency, glide seconds]; `ensemble` > 1 makes it a section (detuned voices).
+   */
+  private voice(out: AudioNode, notes: [number, number, number][], t0: number, tEnd: number, vol: number, srcs: AudioScheduledSourceNode[],
+    o: { ensemble: number; vibrato: number; from: Vowel; to: Vowel; vowelAt?: number; attack: number }) {
+    const ctx = this.ctx!;
+    const sum = ctx.createGain();
+    sum.gain.setValueAtTime(0.0001, t0);
+    sum.gain.exponentialRampToValueAtTime(vol, t0 + o.attack);
+    sum.gain.setValueAtTime(vol, tEnd - 1.0);
+    sum.gain.exponentialRampToValueAtTime(0.0001, tEnd + 0.8);
+    const forms = VOWELS[o.from].map(([fq, q, g], i) => {
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(fq, t0);
+      if (o.vowelAt && o.to !== o.from) {
+        bp.frequency.setValueAtTime(fq, o.vowelAt - 0.4);
+        bp.frequency.exponentialRampToValueAtTime(VOWELS[o.to][i][0], o.vowelAt + 0.3);
+      }
+      bp.Q.value = q;
+      const gg = ctx.createGain();
+      gg.gain.value = g;
+      bp.connect(gg).connect(sum);
+      return bp;
+    });
+    for (let e = 0; e < o.ensemble; e++) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.detune.value = o.ensemble > 1 ? (e - (o.ensemble - 1) / 2) * 9 : 0;
+      const f = osc.frequency;
+      f.setValueAtTime(notes[0][1], t0);
+      for (let i = 1; i < notes.length; i++) {
+        const [t, fq, glide] = notes[i];
+        if (glide > 0) { f.setValueAtTime(notes[i - 1][1], Math.max(t0, t - glide)); f.exponentialRampToValueAtTime(fq, t); }
+        else f.setValueAtTime(fq, t);
+      }
+      // vibrato that blooms in after each onset
+      const vib = ctx.createOscillator();
+      vib.frequency.value = 5.1 + e * 0.37;
+      const amt = ctx.createGain();
+      amt.gain.setValueAtTime(0, t0);
+      amt.gain.linearRampToValueAtTime(notes[0][1] * o.vibrato, t0 + 1.2);
+      vib.connect(amt).connect(f);
+      for (const bp of forms) osc.connect(bp);
+      osc.start(t0); vib.start(t0);
+      osc.stop(tEnd + 1); vib.stop(tEnd + 1);
+      srcs.push(osc, vib);
+    }
+    // breath
+    const n = this.whiteNoise();
+    const hp = ctx.createBiquadFilter();
+    hp.type = 'bandpass'; hp.frequency.value = 3000; hp.Q.value = 0.7;
+    const ng = ctx.createGain();
+    ng.gain.value = 0.04;
+    n.connect(hp).connect(ng).connect(sum);
+    n.start(t0); n.stop(tEnd + 1);
+    srcs.push(n);
+    sum.connect(out);
+  }
+
 }

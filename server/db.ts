@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 export type DB = DatabaseSync;
 
 /**
- * Accounts, sessions and the power-ups each player owns.
+ * Accounts and sessions.
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -23,13 +23,6 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
-
-CREATE TABLE IF NOT EXISTS inventory (
-  user_id INTEGER NOT NULL REFERENCES users(id),
-  item TEXT NOT NULL,
-  qty INTEGER NOT NULL DEFAULT 0 CHECK (qty >= 0),
-  PRIMARY KEY (user_id, item)
-);
 
 `;
 

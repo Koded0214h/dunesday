@@ -12,6 +12,7 @@ export interface HudState {
   pos: number; total: number; lap: number; laps: number; time: number;
   speed: number; spice: number; water: number; heat: number;
   boosting: boolean; danger: number; order: number[]; armor: number; ko: boolean;
+  honour: number; // 0..100 (Fremen honour toward the Maker Trial)
 }
 
 export interface Standing { name: string; color: string; time: number | null; estimate: boolean; mine: boolean; score: number | null; racing: boolean }
@@ -105,6 +106,7 @@ export class Hud {
           <div class="meter water"><span>WATER</span><div class="bar"><i></i></div></div>
           <div class="meter spice"><span>SPICE</span><div class="bar"><i></i></div></div>
           <div class="meter armor"><span>ARMOR</span><div class="bar"><i></i></div></div>
+          <div class="meter honour"><span>HONOUR</span><div class="bar"><i></i></div></div>
         </div>
         <div class="br">
           <svg class="gauge" viewBox="0 0 200 200">
@@ -114,7 +116,23 @@ export class Hud {
           <div class="spd"><b>0</b><span>KM/H</span></div>
           <div class="boostflag">BOOST</div>
         </div>
-        <div class="pups"></div>
+        <div class="ability hidden">
+          <div class="ab-dial">
+            <svg class="ab-ring" viewBox="0 0 120 120"><circle class="ab-bg" cx="60" cy="60" r="52"/><circle class="ab-fg" cx="60" cy="60" r="52"/></svg>
+            <img class="ab-icon" alt="" />
+            <div class="ab-state"></div>
+          </div>
+          <div class="ab-btns">
+            <button class="ab-btn ab-atk" data-m="atk"><kbd>Q</kbd><i>⚔</i><span></span></button>
+            <button class="ab-btn ab-def" data-m="def"><kbd>E</kbd><i>🛡</i><span></span></button>
+            <button class="ab-btn ab-thump" data-m="thump"><kbd>T</kbd><i>⬇</i><span>PLANT THUMPER</span></button>
+          </div>
+        </div>
+        <div class="trial hidden">
+          <b class="tr-title"></b>
+          <span class="tr-sub"></span>
+          <div class="tr-ring"><i class="tr-target"></i><i class="tr-close"></i><em class="tr-key"></em></div>
+        </div>
         <div class="toast"></div>
         <div class="count"></div>
       </div>
@@ -195,7 +213,7 @@ export class Hud {
     for (const [k, s] of Object.entries({
       hud: '.hud', pn: '.pn', ps: '.ps', pt: '.pt', ln: '.ln', lt: '.lt', time: '.time', heat: '.heat-bar i', heatBox: '.heat',
       warn: '.warn', water: '.water i', spice: '.spice i', spd: '.spd b', gauge: '.g-fg', boostflag: '.boostflag', toast: '.toast', count: '.count',
-      vignette: '.vignette', menu: '.menu', code: '.code', url: '.url', qr: '.qr img', results: '.results', armor: '.armor i',
+      vignette: '.vignette', menu: '.menu', code: '.code', url: '.url', qr: '.qr img', results: '.results', armor: '.armor i', honour: '.honour i',
       plist: '.plist', pcount: '.pcount', waithost: '.waithost', waithost2: '.waithost2', joincode: '.joincode', joinbtn: '.joinbtn',
       ipnext: '.ipnext', panels: '.panels', soundhint: '.soundhint', tiltToggle: '.tilt-toggle', minimap: '.minimap',
       driver: '.driver', driverName: '.driver-name', gfx: '.gfx', gfxName: '.gfx-name',
@@ -237,19 +255,65 @@ export class Hud {
   get tiltToggle() { return this.el.tiltToggle; }
   get driverButton() { return this.el.driver; }
   get gfxButton() { return this.el.gfx; }
-  /** Tapped a power-up chip in the race tray. */
-  onPowerup: (id: string) => void = () => {};
-  private pupKey = '';
-  /** Race tray: one chip per power-up you hold (key number, short name, stock), lit while active, dimmed once used. */
-  setPowerups(list: { id: string; name: string; key: number; count: number; used: boolean; active: boolean }[]) {
-    const el = this.root.querySelector<HTMLElement>('.pups');
+  /** Tapped ATTACK or DEFEND on the ability dial. */
+  onAbility: (mode: 'atk' | 'def' | 'thump') => void = () => {};
+  private abKey = '';
+  private abBound = false;
+  /**
+   * The hero ability dial (left side): the ring fills as the charge builds; when it's full the
+   * dial glows and both moves light up. While riding a worm it counts the ride down instead.
+   */
+  setAbility(s: { icon: string; atk: string; def: string; charge: number; ready: boolean; active: boolean; ride: number; color: string; thumper?: boolean } | null) {
+    const el = this.root.querySelector<HTMLElement>('.ability');
     if (!el) return;
-    const key = JSON.stringify(list);
-    if (key === this.pupKey) return;
-    this.pupKey = key;
-    el.innerHTML = list.map((p) => `<button class="pup${p.used ? ' used' : ''}${p.active ? ' on' : ''}" data-id="${p.id}" ${p.used ? 'disabled' : ''}>
-      <kbd>${p.key}</kbd><span>${escapeHtml(p.name.split(' ')[0])}</span><em>${p.used ? (p.active ? 'ON' : '✓') : `×${p.count}`}</em></button>`).join('');
-    el.querySelectorAll<HTMLElement>('.pup').forEach((b) => b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.onPowerup(b.dataset.id!); }));
+    el.classList.toggle('hidden', !s);
+    if (!s) return;
+    if (!this.abBound) {
+      this.abBound = true;
+      el.querySelectorAll<HTMLElement>('.ab-btn').forEach((b) => b.addEventListener('pointerdown', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        this.onAbility(b.dataset.m as 'atk' | 'def' | 'thump');
+      }));
+    }
+    const key = `${s.icon}|${s.atk}|${s.def}|${s.color}`;
+    if (key !== this.abKey) {
+      this.abKey = key;
+      (el.querySelector('.ab-icon') as HTMLImageElement).src = s.icon;
+      el.querySelector('.ab-atk span')!.textContent = s.atk;
+      el.querySelector('.ab-def span')!.textContent = s.def;
+      el.style.setProperty('--ab', s.color);
+    }
+    const riding = s.ride > 0;
+    const k = riding ? s.ride : s.charge;
+    const C = 2 * Math.PI * 52;
+    const fg = el.querySelector<SVGCircleElement>('.ab-fg')!;
+    fg.style.strokeDasharray = `${C}`;
+    fg.style.strokeDashoffset = String(C * (1 - Math.max(0, Math.min(1, k))));
+    el.classList.toggle('ready', s.ready && !riding);
+    el.classList.toggle('active', s.active && !riding);
+    el.classList.toggle('riding', riding);
+    el.classList.toggle('thumper', !!s.thumper);
+    el.querySelector('.ab-state')!.textContent = riding ? 'RIDING' : s.ready ? 'READY' : `${Math.floor(s.charge * 100)}%`;
+  }
+  /**
+   * The Maker Trial overlay: a title, a hint, and (in the last moment) a ring closing on the target.
+   * `ring` = how far the closing ring still is from the target (1 = just appeared, 0 = strike now).
+   */
+  private trialOn = false;
+  setTrial(s: { title: string; sub: string; ring: number | null; key: string; state?: 'ok' | 'bad' } | null) {
+    const el = this.root.querySelector<HTMLElement>('.trial');
+    if (!el) return;
+    this.trialOn = !!s;
+    el.classList.toggle('hidden', !s);
+    if (!s) return;
+    el.querySelector('.tr-title')!.textContent = s.title;
+    el.querySelector('.tr-sub')!.textContent = s.sub;
+    el.querySelector('.tr-key')!.textContent = s.ring !== null || s.state ? s.key : '';
+    const ring = el.querySelector<HTMLElement>('.tr-ring')!;
+    ring.style.visibility = s.ring !== null || s.state ? 'visible' : 'hidden';
+    ring.style.setProperty('--k', String(1 + 1.6 * Math.max(0, s.ring ?? 0)));
+    el.classList.toggle('ok', s.state === 'ok');
+    el.classList.toggle('bad', s.state === 'bad');
   }
   setGfx(label: string) { this.el.gfxName.textContent = label; }
   soundHint(v: boolean) { this.el.soundhint.classList.toggle('hidden', !v); }
@@ -327,6 +391,7 @@ export class Hud {
   }
 
   toast(text: string, kind: 'good' | 'bad' | 'info' = 'info', panel = -1) {
+    if (this.trialOn && kind === 'info') return; // the Maker Trial overlay has the stage
     if (this.split && panel >= 0 && this.panels[panel]) { this.panels[panel].toast(text, kind); return; }
     const t = this.el.toast;
     t.textContent = text;
@@ -370,6 +435,8 @@ export class Hud {
     this.el.spice.style.transform = `scaleX(${s.spice / 100})`;
     this.el.armor.style.transform = `scaleX(${Math.max(0, s.armor) / 100})`;
     this.el.armor.closest('.meter')!.classList.toggle('low', s.armor < 35);
+    this.el.honour.style.transform = `scaleX(${Math.max(0, Math.min(100, s.honour)) / 100})`;
+    this.el.honour.closest('.meter')!.classList.toggle('full', s.honour >= 100);
     this.el.heat.style.transform = `scaleX(${s.heat / 100})`;
     this.el.heatBox.classList.toggle('hot', s.heat > 70);
     this.el.water.closest('.meter')!.classList.toggle('low', s.water < 30);

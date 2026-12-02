@@ -284,7 +284,7 @@ class SpiceHarvest {
 
   constructor(scene: THREE.Scene, private world: World, private fx: Particles, private colossus: Worm, colliders: Collider[]) {
     const tr = world.track;
-    const i = tr.cpToSample(18.5);
+    const i = tr.cpToSample(29.5);
     let best = tr.pointAt(i, 140);
     for (const lat of [140, -140, 120, -120]) {
       const p = tr.pointAt(i, lat);
@@ -457,7 +457,7 @@ function buildStorm(scene: THREE.Scene) {
 function buildSpaceport(scene: THREE.Scene, world: World, colliders: Collider[], parked: Thopter[]) {
   const t = world.track;
   const concrete = rockMaterial(1);
-  const pads: [number, number][] = [[0.15, 38], [0.6, 46], [24.9, 40]];
+  const pads: [number, number][] = [[0.15, 38], [0.6, 46], [35.9, 40]];
   pads.forEach(([cp, lat], k) => {
     const i = t.cpToSample(cp);
     const p = t.pointAt(i, t.halfW[i] + lat);
@@ -514,7 +514,7 @@ function buildThumpers(scene: THREE.Scene, world: World): Thumper[] {
   const t = world.track;
   const out: Thumper[] = [];
   const metal = pbr('#5a554e', 0.5, 0.7);
-  for (const [cp, lat] of [[17.3, 24], [18.9, -30], [20.6, 28], [21.8, -26]] as const) {
+  for (const [cp, lat] of [[28.3, 24], [29.9, -30], [31.6, 28], [32.8, -26]] as const) {
     const i = t.cpToSample(cp);
     const p = t.pointAt(i, (t.halfW[i] + Math.abs(lat)) * Math.sign(lat));
     const y = world.height(p.x, p.z);
@@ -539,6 +539,33 @@ export interface DuneWorld {
   debug: { cruiser: unknown; harvest: unknown };
 }
 
+/** Crashed ornithopters lying across the road: something to swerve around on the fast stretches. */
+function buildWrecks(scene: THREE.Scene, world: World, colliders: Collider[]) {
+  const t = world.track;
+  const out: THREE.Vector3[] = [];
+  for (const [cp, lat, tilt] of [[2.6, 0.35, 0.5], [13.05, -0.4, -0.35], [30.45, -0.3, 0.6]] as const) {
+    const i = t.cpToSample(cp);
+    const p = t.pointAt(i, lat * t.halfW[i]);
+    const th = buildThopter();
+    animateThopter(th, 0, 0.35);
+    th.wings.forEach((w, k) => { if (k % 2) w.pivot.rotation.z += 0.9 * w.side; }); // snapped wings
+    th.root.traverse((o) => { // scorched, dusty
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const mat = (m.material as THREE.MeshStandardMaterial).clone();
+      if (mat.color) mat.color.multiplyScalar(0.62).lerp(new THREE.Color('#8a6a4a'), 0.25);
+      m.material = mat;
+    });
+    th.root.position.set(p.x, world.height(p.x, p.z) - 0.4, p.z);
+    th.root.rotation.set(0.12, t.yawAt(i) + 1.2 + tilt, tilt * 0.6);
+    th.root.scale.setScalar(0.9);
+    scene.add(th.root);
+    colliders.push({ x: p.x, z: p.z, r: 4.2 });
+    out.push(new THREE.Vector3(p.x, world.height(p.x, p.z) + 1.5, p.z));
+  }
+  return out;
+}
+
 export function buildDune(scene: THREE.Scene, world: World, fx: Particles, colossus: Worm, colliders: Collider[]): DuneWorld {
   buildShieldWall(scene);
   buildArrakeen(scene, world);
@@ -548,6 +575,8 @@ export function buildDune(scene: THREE.Scene, world: World, fx: Particles, colos
   const harvest = new SpiceHarvest(scene, world, fx, colossus, colliders);
   const cruiser = new CruisingWorm(scene, world, fx);
   const thumpers = buildThumpers(scene, world);
+  const wrecks = buildWrecks(scene, world, colliders);
+  const SMOKE = new THREE.Color('#3a332c');
 
   // three thopters on patrol: over Arrakeen, spotting for the harvester, and shadowing the race
   const flyers = [0, 1, 2].map(() => { const th = buildThopter(); scene.add(th.root); return th; });
@@ -571,6 +600,11 @@ export function buildDune(scene: THREE.Scene, world: World, fx: Particles, colos
       stormMat.uniforms.uTime.value = time;
       frame++;
       harvest.update(dt, time, focus);
+      // the wrecks are still smouldering
+      for (const w of wrecks) {
+        if (w.distanceToSquared(focus) > 220 * 220 || Math.random() > (low ? 0.15 : 0.4)) continue;
+        fx.emit(w.x + (Math.random() - 0.5) * 2, w.y, w.z + (Math.random() - 0.5) * 2, 0.6, 2.5 + Math.random() * 1.5, 0.3, SMOKE, 0.55, 1.6 + Math.random(), 3.2, { grow: 2.6, gravity: -0.3, drag: 0.4 });
+      }
       cruiser.update(dt, time, focus, !low || frame % 3 === 0);
       flyers.forEach((th, k) => {
         if (!th.root.visible) return;

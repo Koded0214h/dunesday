@@ -324,6 +324,16 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
       // split into contiguous runs
       const runs: number[][] = [[]];
       cols.forEach((i, k) => { if (k && i !== cols[k - 1] + 1) runs.push([]); runs[runs.length - 1].push(i); });
+      // signed curvature (+ = bending right): on the inside of a tight bend the wall can't sit
+      // further out than the bend's radius, or the ribbon folds over itself into shards
+      const curv = (i: number) => {
+        let k = 0;
+        for (let d = -3; d <= 3; d++) {
+          const a = t.tan[t.wrap(i + d - 3)], b = t.tan[t.wrap(i + d + 3)], r = t.right(t.wrap(i + d));
+          k += ((b.x - a.x) * r.x + (b.z - a.z) * r.z) / 12;
+        }
+        return k / 7;
+      };
       for (const run of runs) {
         const R = 18;
         const pos: number[] = [], col: number[] = [], idx: number[] = [];
@@ -342,7 +352,11 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
             let off = 1.1 + Math.max(0, e) * 3.2 + THREE.MathUtils.smoothstep(f, 0.75, 0.98) * 1.1;
             if (y > road.y + 7) off -= Math.max(0, noise3(i * 0.04, y * 0.05, side * 7)) * 1.6; // overhangs up high
             off = Math.max(0.6, off) + (1 - amt) * 6;
-            const p = t.pointAt(i, side * (hw + off));
+            const k = curv(i) * side;
+            const tight = THREE.MathUtils.smoothstep(k * hw, 0.3, 0.6); // inside of a hairpin: a smooth wall, no jagged noise
+            off = off * (1 - tight) + 0.9 * tight;
+            const lim = k > 0 ? 0.8 / k : Infinity;
+            const p = t.pointAt(i, side * Math.max(hw + 0.4, Math.min(hw + off, lim)));
             pos.push(p.x, y, p.z);
             const ao = 0.45 + 0.55 * THREE.MathUtils.smoothstep(y, road.y - 1, road.y + 10);
             col.push(ao, ao, ao);
@@ -368,7 +382,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
       scene.add(shadowed(m));
     }
     // natural arch over the canyon
-    const ai = t.cpToSample(14.55);
+    const ai = t.cpToSample(25.5);
     const p = t.pts[ai];
     const g = archGeometry(t.halfW[ai] * 2 + 16, 24, 3.8, 7);
     addRock(g, 3, yawM(p.x, p.y, p.z, t.yawAt(ai)));
@@ -382,7 +396,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
     addRock(mesaGeometry(rng, 22, H), 3, yawM(c.x, baseY, c.z, 0.3));
     colliders.push({ x: c.x, z: c.z, r: 27 });
     // the hidden entrance faces the road at the apex of the hairpin
-    const ap = t.pointAt(t.cpToSample(11.0), 0);
+    const ap = t.pointAt(t.cpToSample(21.0), 0);
     const dir = new THREE.Vector3(ap.x - c.x, 0, ap.z - c.z).normalize();
     const yaw = Math.atan2(dir.x, dir.z);
     const door = new THREE.Group();
@@ -474,6 +488,39 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
     }
   }
 
+  // --- The False Wall: rock fins between the switchback legs, so nobody cuts up the dune
+  {
+    const leg = (c0: number, c1: number) => {
+      const a = t.cpToSample(c0), n = (t.cpToSample(c1) - a + t.N) % t.N;
+      return Array.from({ length: n + 1 }, (_, j) => t.wrap(a + j));
+    };
+    for (const [A, B] of [[leg(3.7, 4.9), leg(6.1, 7.7)], [leg(6.4, 7.6), leg(9.0, 10.3)]]) {
+      let last = new THREE.Vector3(1e9, 0, 0);
+      for (const i of A) {
+        const p = t.pts[i];
+        let best = B[0], bd = Infinity;
+        for (const j of B) { const d = (t.pts[j].x - p.x) ** 2 + (t.pts[j].z - p.z) ** 2; if (d < bd) { bd = d; best = j; } }
+        const q = t.pts[best];
+        const m = new THREE.Vector3((p.x + q.x) / 2, 0, (p.z + q.z) / 2);
+        const gap = Math.sqrt(bd);
+        if (gap > 90 || m.distanceTo(last) < 6.5) continue;
+        const r = Math.min(6.5, (gap - t.halfW[i] - t.halfW[best]) / 2 - 7);
+        if (r < 2.5 || t.nearest(m.x, m.z, r + t.halfW[i] + 5).dist < r + t.halfW[i] + 5) continue;
+        last = m;
+        addRock(jebelGeometry(rng, r, 9 + rng() * 9), 2, yawM(m.x, ground(m.x, m.z) - 1.5, m.z, rng() * 6));
+        colliders.push({ x: m.x, z: m.z, r: r * 1.05 });
+      }
+    }
+  }
+
+  // --- Habbanya: rock massifs inside the mountain loop (no short cuts across the basin)
+  for (const [x, z, r0, h] of [[316, -218, 34, 62], [258, -258, 24, 44], [345, -255, 14, 30]] as const) {
+    let r = r0;
+    while (r > 8 && t.nearest(x, z, r * 1.2 + 16).i >= 0) r -= 2;
+    addRock(jebelGeometry(rng, r, h * (r / r0)), 2, yawM(x, ground(x, z) - 3, z, rng() * 6));
+    colliders.push({ x, z, r: r * 1.15 });
+  }
+
   // --- Boulders (instanced): rock sections get piles, the erg gets a scattering
   {
     const geo = boulderGeometry(3);
@@ -501,6 +548,17 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
       const p = t.pointAt(i, side * (t.halfW[i] + 0.8 + rng() * 1.5));
       add(p.x, p.z, 0.5 + rng() * 1.1, false); // rubble at the foot of the walls
     }
+    // the slalom: rows of boulders blocking alternate halves of the road through the Broken Land
+    {
+      const a = t.cpToSample(13.6), b = t.cpToSample(14.85), n = (b - a + t.N) % t.N;
+      for (let j = 0, row = 0; j < n; j += 12, row++) {
+        const i = t.wrap(a + j), hw = t.halfW[i], side = row % 2 ? 1 : -1;
+        for (const f of [0.36, 0.78]) {
+          const p = t.pointAt(i, side * hw * f);
+          add(p.x, p.z, 2.7 + rng() * 0.5, true);
+        }
+      }
+    }
     for (let k = 0; k < 260; k++) {
       const x = (rng() - 0.5) * 920, z = (rng() - 0.5) * 920;
       if (!farFromTrack(x, z, 26)) continue;
@@ -513,7 +571,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
 
   // --- The Broken Land: the rusted ribs of a wrecked spice harvester across the route
   {
-    const a = t.cpToSample(6.9), b = t.cpToSample(9.1);
+    const a = t.cpToSample(12.4), b = t.cpToSample(13.55);
     const span = (b - a + t.N) % t.N;
     const parts: THREE.BufferGeometry[] = [];
     const ribs = 11;
@@ -586,7 +644,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
   // --- Old Imperial testing station: brutalist ruins, a sand-choked dome, dead windtraps
   {
     const pieces: THREE.BufferGeometry[] = [];
-    const a = t.cpToSample(22.8), b = t.cpToSample(24.4);
+    const a = t.cpToSample(33.8), b = t.cpToSample(35.4);
     const span = (b - a + t.N) % t.N;
     for (let k = 0; k < 16; k++) {
       const i = t.wrap(a + Math.round((span * k) / 16));
@@ -606,7 +664,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
     }
     // the gate the ruins jump flies through: two leaning slabs and a cracked beam
     {
-      const i = t.wrap(t.cpToSample(24.55) + 9);
+      const i = t.wrap(t.cpToSample(35.55) + 9);
       const hw = t.halfW[i];
       const yaw = t.yawAt(i);
       const p = t.pts[i];
@@ -631,7 +689,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
     }
     // the sand-choked observation dome and dead windtrap towers
     {
-      const i = t.cpToSample(23.4);
+      const i = t.cpToSample(34.4);
       const p = t.pointAt(i, -(t.halfW[i] + 30));
       const dome = new THREE.SphereGeometry(13, 36, 18, 0, Math.PI * 2, 0, Math.PI * 0.5);
       const ring = new THREE.CylinderGeometry(13.6, 14.4, 2.4, 36);

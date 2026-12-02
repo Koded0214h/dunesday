@@ -2,15 +2,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin, Connect } from 'vite';
 import { openDb, type DB } from './db.ts';
 import { validateCredentials, register, login, createSession, userForSession, endSession, pruneSessions, Limiter, SESSION_DAYS, type User } from './auth.ts';
-import { POWERUPS, MAX_STOCK, isPowerup, inventory, claimPowerup, usePowerup } from './shop.ts';
 
 /**
- * Accounts, sessions and power-ups under /api:
+ * Accounts and sessions under /api:
  *   POST /api/auth/register | /api/auth/login | /api/auth/logout
- *   GET  /api/me                  → signed-in user + owned power-ups
- *   GET  /api/shop                → power-up catalogue
- *   POST /api/shop/claim          → add one free charge of a power-up (up to MAX_STOCK)
- *   POST /api/inventory/use       → spend one charge (used in a race)
+ *   GET  /api/me                  → signed-in user
+ * (Power-ups are the heroes' own abilities now, charged during a race — nothing to store.)
  */
 export interface ApiEnv { DUNESDAY_DB?: string }
 
@@ -80,12 +77,11 @@ export function createApi(env: ApiEnv) {
   const ipLimit = new Limiter(30, 600); // sign-in/up attempts per address per 10 min
   const nameLimit = new Limiter(8, 900); // failed sign-ins per username per 15 min
 
-  const me = (u: User) => ({ user: { id: u.id, username: u.username }, inventory: inventory(db, u.id) });
+  const me = (u: User) => ({ user: { id: u.id, username: u.username } });
 
   async function route(req: IncomingMessage, res: ServerResponse, path: string) {
     const method = req.method ?? 'GET';
     const user = userForSession(db, cookies(req)[COOKIE]);
-    const needUser = () => { if (!user) throw new HttpError(401, 'Sign in first'); return user; };
     if (method === 'POST' && !sameOrigin(req)) throw new HttpError(403, 'Cross-site request');
 
     if (method === 'POST' && (path === '/auth/register' || path === '/auth/login')) {
@@ -113,23 +109,8 @@ export function createApi(env: ApiEnv) {
       endSession(db, cookies(req)[COOKIE]);
       return send(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(req, '', 0) });
     }
-    if (method === 'GET' && path === '/me') return send(res, 200, user ? me(user) : { user: null, inventory: {} });
+    if (method === 'GET' && path === '/me') return send(res, 200, user ? me(user) : { user: null });
 
-    if (method === 'GET' && path === '/shop') return send(res, 200, { items: POWERUPS, max: MAX_STOCK });
-    if (method === 'POST' && path === '/shop/claim') {
-      const u = needUser();
-      const { item } = await readJson(req);
-      if (!isPowerup(item)) throw new HttpError(400, 'Unknown power-up');
-      if (!claimPowerup(db, u.id, item)) throw new HttpError(409, `You already have ${MAX_STOCK}`);
-      return send(res, 200, { inventory: inventory(db, u.id) });
-    }
-    if (method === 'POST' && path === '/inventory/use') {
-      const u = needUser();
-      const { item } = await readJson(req);
-      if (!isPowerup(item)) throw new HttpError(400, 'Unknown power-up');
-      if (!usePowerup(db, u.id, item)) throw new HttpError(409, 'None left');
-      return send(res, 200, { inventory: inventory(db, u.id) });
-    }
     throw new HttpError(404, 'Not found');
   }
 

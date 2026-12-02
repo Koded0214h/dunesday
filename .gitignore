@@ -6,3 +6,6 @@ dist
 .env.local
 data/
 .claude/worktrees/
+
+# your own worm-ride music (not committed)
+public/sfx/worm-ride.*
