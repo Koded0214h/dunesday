@@ -55,12 +55,15 @@ export class Bachs {
   }
 
   /** Create a hosted checkout for a fixed amount (major units, e.g. "500.00"). */
-  createCheckout(p: { amount: string; currency: string; reference: string; metadata: Record<string, string>; idempotencyKey: string }) {
+  createCheckout(p: { amount: string; currency: string; reference: string; metadata: Record<string, string>; idempotencyKey: string; successUrl?: string; cancelUrl?: string }) {
     return this.call<CheckoutSession & { checkout_url: string }>('POST', '/v1/checkout-sessions', {
       pricing: { currency: p.currency, amount: p.amount },
       reference: p.reference,
       metadata: p.metadata,
       expires_in_minutes: 30,
+      // hosted page only (the overlay closes itself); Bachs appends ?checkout_id=… and refuses localhost
+      ...(p.successUrl ? { success_url: p.successUrl } : {}),
+      ...(p.cancelUrl ? { cancel_url: p.cancelUrl } : {}),
     }, p.idempotencyKey);
   }
 

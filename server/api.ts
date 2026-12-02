@@ -3,7 +3,7 @@ import type { Plugin, Connect } from 'vite';
 import { openDb, type DB } from './db.ts';
 import { validateCredentials, register, login, createSession, userForSession, endSession, pruneSessions, Limiter, SESSION_DAYS, type User } from './auth.ts';
 import { Bachs, BachsError } from './bachs.ts';
-import { POWERUPS, PRICE, isPowerup, inventory, recentOrders, startCheckout, confirmOrder, handleWebhook, usePowerup } from './shop.ts';
+import { POWERUPS, PRICE, isPowerup, inventory, recentOrders, startCheckout, confirmOrder, confirmByCheckout, handleWebhook, usePowerup } from './shop.ts';
 
 /**
  * Accounts, sessions and power-up payments under /api:
@@ -16,7 +16,7 @@ import { POWERUPS, PRICE, isPowerup, inventory, recentOrders, startCheckout, con
  *   POST /api/inventory/use       → spend one charge
  *   POST /api/pay/webhook         → Bachs webhooks (signed)
  */
-export interface ApiEnv { DUNESDAY_DB?: string; BACHS_SECRET_KEY?: string; BACHS_WEBHOOK_SECRET?: string; BACHS_API_BASE?: string }
+export interface ApiEnv { APP_URL?: string; DUNESDAY_DB?: string; BACHS_SECRET_KEY?: string; BACHS_WEBHOOK_SECRET?: string; BACHS_API_BASE?: string }
 
 const COOKIE = 'dd_sid';
 const JSON_LIMIT = 16 * 1024;
@@ -85,6 +85,7 @@ export function createApi(env: ApiEnv) {
   const bachs = env.BACHS_SECRET_KEY
     ? new Bachs({ secretKey: env.BACHS_SECRET_KEY, webhookSecret: env.BACHS_WEBHOOK_SECRET, baseUrl: env.BACHS_API_BASE })
     : null;
+  const appUrl = env.APP_URL && /^https:\/\//.test(env.APP_URL) ? env.APP_URL.replace(/\/$/, '') : undefined;
   const ipLimit = new Limiter(30, 600); // sign-in/up attempts per address per 10 min
   const nameLimit = new Limiter(8, 900); // failed sign-ins per username per 15 min
 
@@ -134,12 +135,13 @@ export function createApi(env: ApiEnv) {
       if (!bachs) throw new HttpError(503, 'Payments are not set up on this server');
       const { item } = await readJson(req);
       if (!isPowerup(item)) throw new HttpError(400, 'Unknown power-up');
-      return send(res, 200, await startCheckout(db, bachs, u, item));
+      return send(res, 200, await startCheckout(db, bachs, u, item, appUrl));
     }
     if (method === 'POST' && path === '/shop/confirm') {
       const u = needUser();
       if (!bachs) throw new HttpError(503, 'Payments are not set up on this server');
-      const { orderId } = await readJson(req);
+      const { orderId, checkoutId } = await readJson(req);
+      if (typeof checkoutId === 'string') return send(res, 200, { ...(await confirmByCheckout(db, bachs, u.id, checkoutId)), inventory: inventory(db, u.id) });
       if (typeof orderId !== 'string') throw new HttpError(400, 'orderId required');
       const r = await confirmOrder(db, bachs, u.id, orderId);
       return send(res, 200, { ...r, inventory: inventory(db, u.id) });

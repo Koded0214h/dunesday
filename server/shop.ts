@@ -30,7 +30,7 @@ export function recentOrders(db: DB, userId: number) {
 }
 
 /** Start a purchase: our order row first (pending), then the Bachs checkout for it. */
-export async function startCheckout(db: DB, bachs: Bachs, user: { id: number; username: string }, item: PowerupId) {
+export async function startCheckout(db: DB, bachs: Bachs, user: { id: number; username: string }, item: PowerupId, appUrl?: string) {
   const id = `ord_${randomBytes(10).toString('hex')}`;
   db.prepare('INSERT INTO orders (id, user_id, item, amount_minor, currency, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(id, user.id, item, PRICE.minor, PRICE.currency, 'pending', now());
@@ -38,6 +38,7 @@ export async function startCheckout(db: DB, bachs: Bachs, user: { id: number; us
     const s = await bachs.createCheckout({
       amount: major(PRICE.minor), currency: PRICE.currency, reference: id, idempotencyKey: id,
       metadata: { order_id: id, user_id: String(user.id), username: user.username, item },
+      successUrl: appUrl ? `${appUrl}/` : undefined, cancelUrl: appUrl ? `${appUrl}/` : undefined,
     });
     db.prepare('UPDATE orders SET checkout_id = ? WHERE id = ?').run(s.checkout_id, id);
     return { orderId: id, checkoutUrl: s.checkout_url };
@@ -83,6 +84,14 @@ export async function confirmOrder(db: DB, bachs: Bachs, userId: number, orderId
     return { status: s.status };
   }
   return { status: 'pending' as const };
+}
+
+/** After Bachs' hosted page redirects back with ?checkout_id=…: settle the order that checkout belongs to. */
+export async function confirmByCheckout(db: DB, bachs: Bachs, userId: number, checkoutId: string) {
+  const o = db.prepare('SELECT id FROM orders WHERE checkout_id = ? AND user_id = ?').get(checkoutId, userId) as { id: string } | undefined;
+  if (!o) return { status: 'unknown' as const, item: null };
+  const item = (db.prepare('SELECT item FROM orders WHERE id = ?').get(o.id) as { item: string }).item;
+  return { ...(await confirmOrder(db, bachs, userId, o.id)), item };
 }
 
 /** Handle a verified webhook. Idempotent: each event id is processed once. */

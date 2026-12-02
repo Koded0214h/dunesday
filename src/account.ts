@@ -25,12 +25,13 @@ const money = (p: ShopItem['price']) => (p.currency === 'NGN' ? `<i class="cur">
 type BachsEvent = { type?: string; name?: string; event?: string };
 interface BachsJs { Initialize(o: { onEvent?: (e: BachsEvent) => void }): void; Checkout: { open(o: { checkoutUrl: string; onEvent?: (e: BachsEvent) => void }): void; close(): void } }
 let bachsJs: Promise<BachsJs> | null = null;
-function loadBachs(): Promise<BachsJs> {
+/** Load bachs.js from the same origin as the checkout (sandbox-checkout.bachs.io for sandbox keys). */
+function loadBachs(checkoutUrl: string): Promise<BachsJs> {
   return (bachsJs ??= new Promise((resolve, reject) => {
     const w = window as unknown as { Bachs?: BachsJs };
     if (w.Bachs) return resolve(w.Bachs);
     const s = document.createElement('script');
-    s.src = 'https://checkout.bachs.io/bachs.js';
+    s.src = `${new URL(checkoutUrl).origin}/bachs.js`;
     s.async = true;
     s.onload = () => (w.Bachs ? (w.Bachs.Initialize({}), resolve(w.Bachs)) : reject(new Error('Bachs failed to load')));
     s.onerror = () => { bachsJs = null; reject(new Error('Could not load the payment window — check your connection')); };
@@ -59,7 +60,29 @@ export class Account {
     this.modal.addEventListener('pointerdown', (e) => { if (e.target === this.modal) this.close(); });
     addEventListener('keydown', (e) => { if (e.key === 'Escape' && !this.modal.classList.contains('hidden')) this.close(); });
     this.renderChip();
-    void this.refresh();
+    void this.refresh().then(() => this.returnFromCheckout());
+  }
+
+  /** Bachs' hosted page sends buyers back here with ?checkout_id=…: confirm that purchase. */
+  private async returnFromCheckout() {
+    const url = new URL(location.href);
+    const checkoutId = url.searchParams.get('checkout_id');
+    if (!checkoutId) return;
+    url.searchParams.delete('checkout_id');
+    history.replaceState(null, '', url.pathname + (url.search || '') + url.hash);
+    if (!this.me.user) return;
+    for (let i = 0; i < 8; i++) {
+      try {
+        const r = await api<{ status: string; item: string | null; inventory: Record<string, number> }>('POST', '/shop/confirm', { checkoutId });
+        if (r.status === 'paid') {
+          this.set({ ...this.me, inventory: r.inventory });
+          this.toast(`${this.items.find((x) => x.id === r.item)?.name ?? 'Power-up'} added`, 'good');
+          return;
+        }
+        if (r.status !== 'pending') return;
+      } catch { return; }
+      await new Promise((res) => setTimeout(res, 1500));
+    }
   }
 
   async refresh() {
@@ -167,18 +190,25 @@ export class Account {
     this.status('Opening secure checkout…');
     try {
       const { orderId, checkoutUrl } = await api<{ orderId: string; checkoutUrl: string }>('POST', '/shop/checkout', { item });
-      const bachs = await loadBachs();
-      let completed = false;
+      // Popup first; if it can't open, go to Bachs' full page (it redirects back here with ?checkout_id=…).
+      const toHostedPage = () => { this.status('Opening the payment page…'); location.href = checkoutUrl; };
+      let bachs: BachsJs;
+      try { bachs = await loadBachs(checkoutUrl); } catch { toHostedPage(); return; }
+      let completed = false, failedToOpen = false;
       await new Promise<void>((done) => {
-        bachs.Checkout.open({
-          checkoutUrl,
-          onEvent: (e) => {
-            const t = evName(e);
-            if (t === 'checkout.completed') completed = true;
-            if (t === 'checkout.closed' || t === 'checkout.expired' || t === 'checkout.failed' || t === 'checkout.error') done();
-          },
-        });
+        try {
+          bachs.Checkout.open({
+            checkoutUrl,
+            onEvent: (e) => {
+              const t = evName(e);
+              if (t === 'checkout.completed') completed = true;
+              if (t === 'checkout.error' && !completed) failedToOpen = true;
+              if (t === 'checkout.closed' || t === 'checkout.expired' || t === 'checkout.failed' || t === 'checkout.error') done();
+            },
+          });
+        } catch { failedToOpen = true; done(); }
       });
+      if (failedToOpen) { toHostedPage(); return; }
       // The overlay only drives the UI — the server checks with Bachs before handing anything over.
       this.status(completed ? 'Confirming payment…' : 'Checking payment…');
       const r = await this.confirm(orderId, completed ? 12 : 2);
