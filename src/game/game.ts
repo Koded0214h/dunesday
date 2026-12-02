@@ -70,6 +70,7 @@ const CYAN = new THREE.Color(0.6, 3.0, 3.2);
 /** Held on the grid / in the lobby: brake to a stop without rolling backwards. */
 const HOLD: CarInput = { steer: 0, throttle: 0, brake: 1, drift: false, boost: false, hold: true };
 const KO_FLASH = new THREE.Color('#ffb347');
+const SHIELD_GLOW = new THREE.Color(0.5, 2.2, 3.2);
 
 export class Game {
   readonly renderer: THREE.WebGLRenderer;
@@ -192,6 +193,11 @@ export class Game {
     this.hud.onPick = (i) => { this.unlockAudio(); this.select(i); };
     this.hud.onConfirm = () => { this.unlockAudio(); this.closeSelect(true); };
     this.hud.onBack = () => this.closeSelect(false);
+    addEventListener('keydown', (e) => {
+      const n = Number(e.key);
+      if (!e.repeat && n >= 1 && n <= 5 && (e.target as HTMLElement)?.tagName !== 'INPUT') void this.usePowerup(this.powerupDefs[n - 1]?.id);
+    });
+    this.hud.onPowerup = (id) => void this.usePowerup(id);
     addEventListener('keydown', (e) => {
       if (!this.selecting || e.repeat) return;
       if (['ArrowLeft', 'KeyA', 'ArrowRight', 'KeyD'].includes(e.code)) this.lastKeySel = this.time;
@@ -858,6 +864,7 @@ export class Game {
   private setPhase(p: Phase) {
     this.phase = p;
     this.onPhase(p);
+    this.refreshPowerups();
     if (this.isLeader) this.netSend({ t: 'phase', phase: p });
   }
 
@@ -875,6 +882,7 @@ export class Game {
   backToLobby() {
     this.phase = 'lobby';
     this.onPhase('lobby');
+    this.refreshPowerups();
     this.hud.hideResults();
     this.hud.showHud(false);
     this.hud.showTouch(false);
@@ -957,6 +965,7 @@ export class Game {
     this.resultsFinal = true;
     this.phase = 'results';
     this.onPhase('results');
+    this.refreshPowerups();
     if (this.isLeader) this.netSend({ t: 'phase', phase: 'results' });
     this.hud.showHud(false);
     this.hud.clearEffects();
@@ -1129,7 +1138,7 @@ export class Game {
 
     const lp = racing ? this.lpOf(car) : undefined;
     if (racing) {
-      if (car.surface === 'sand') car.water -= 1.2 * dt;
+      if (car.surface === 'sand' && !car.stillsuit) car.water -= 1.2 * dt;
       if (car.water <= 0 && car.dehydrated <= 0) {
         car.dehydrated = 2.2;
         car.water = 40;
@@ -1241,6 +1250,61 @@ export class Game {
   // Each screen only damages its own cars, then tells everyone ("ko" message).
   // -------------------------------------------------------------------------
 
+  // -------------------------------------------------------------------------
+  // Power-ups: stock lives on the player's account (main.ts wires it in); each type once per race.
+  // -------------------------------------------------------------------------
+
+  private pupTick = -1;
+  powerupDefs: { id: string; name: string }[] = [];
+  powerupStock: Record<string, number> = {};
+  /** Spends one charge on the server; resolves true when it went through. */
+  spendPowerup: (id: string) => Promise<boolean> = async () => false;
+
+  setPowerups(defs: { id: string; name: string }[], stock: Record<string, number>) {
+    this.powerupDefs = defs;
+    this.powerupStock = stock;
+    this.refreshPowerups();
+  }
+
+  refreshPowerups() {
+    const car = this.locals[0]?.car;
+    const racing = this.phase === 'race' || this.phase === 'countdown';
+    const list = racing && car ? this.powerupDefs
+      .map((d, k) => ({ id: d.id, name: d.name, key: k + 1, count: this.powerupStock[d.id] ?? 0, used: car.usedPowerups.has(d.id), active: this.powerupActive(car, d.id) }))
+      .filter((p) => p.count > 0 || p.used) : [];
+    this.hud.setPowerups(list);
+  }
+
+  private powerupActive(car: Car, id: string) {
+    return id === 'shield' ? car.powerShield : id === 'thumper' ? car.wormImmune > 1 && car.usedPowerups.has('thumper')
+      : id === 'stillsuit' ? car.stillsuit : id === 'plating' ? car.armorMax > MAX_ARMOR : false;
+  }
+
+  private async usePowerup(id: string | undefined) {
+    const lp = this.locals[0];
+    const car = lp?.car;
+    if (!id || !car || this.phase !== 'race' || car.finished || car.koT > 0 || car.usedPowerups.has(id)) return;
+    if (!((this.powerupStock[id] ?? 0) > 0)) return;
+    car.usedPowerups.add(id); // block double taps while the server answers
+    if (!(await this.spendPowerup(id))) { car.usedPowerups.delete(id); this.refreshPowerups(); return; }
+    const name = this.powerupDefs.find((d) => d.id === id)?.name ?? id;
+    if (id === 'shield') car.powerShield = true;
+    else if (id === 'melange') car.spice = MAX_SPICE;
+    else if (id === 'plating') { car.armorMax = MAX_ARMOR * 1.5; car.armor = Math.min(car.armorMax, car.armor + 50); }
+    else if (id === 'stillsuit') { car.stillsuit = true; car.water = Math.max(car.water, 60); }
+    else if (id === 'thumper') {
+      car.wormImmune = Math.max(car.wormImmune, 40);
+      if (this.worm.target === car && this.isLeader) { // shake it off right now
+        this.worm.apply({ e: 'giveup' }, () => undefined);
+        this.netSend({ t: 'worm', ev: { e: 'giveup' } });
+      }
+    }
+    this.toast(lp, name.toUpperCase(), 'good');
+    this.sfx.spice();
+    this.haptic(car, 60, 0.5);
+    this.refreshPowerups();
+  }
+
   /** A closing impact between A and B (n points from A to B). Damages whichever of them is local. */
   private ram(A: Car, B: Car, nx: number, nz: number, impact: number) {
     if (impact < 7) return; // rubbing, not ramming
@@ -1263,6 +1327,18 @@ export class Game {
   }
 
   private knockOut(car: Car, by: Car | null, dx: number, dz: number, cause: 'ram' | 'worm' = 'ram') {
+    if (car.powerShield) { // Shield Generator: this knockout never happens
+      car.powerShield = false;
+      car.armor = Math.max(car.armor, 30);
+      car.shield = 1.5;
+      for (let k = 0; k < 30; k++) {
+        const a = Math.random() * Math.PI * 2;
+        this.fx.emit(car.pos.x, car.pos.y + 1.2, car.pos.z, Math.cos(a) * 9, 2 + Math.random() * 4, Math.sin(a) * 9, SHIELD_GLOW, 1, 0.6, 0.6, { gravity: 0, drag: 2, grow: 0.8 });
+      }
+      const lp = this.lpOf(car);
+      if (lp) { this.toast(lp, 'SHIELD ABSORBED IT', 'good'); this.haptic(car, [60, 40, 120], 0.8); this.sfx.safe(); this.refreshPowerups(); }
+      return;
+    }
     car.armor = 0;
     car.koT = KO_TIME;
     if (cause === 'ram') car.knock(new THREE.Vector3(dx, 0, dz).normalize(), 17); // the worm already threw it
@@ -1301,10 +1377,10 @@ export class Game {
       if (car.koT <= 0) {
         car.koT = 0;
         this.respawn(car);
-        car.armor = MAX_ARMOR;
+        car.armor = car.armorMax;
         car.shield = SHIELD_TIME;
       }
-    } else if (racing && car.armor < MAX_ARMOR) car.armor = Math.min(MAX_ARMOR, car.armor + 2.5 * dt); // slow repair
+    } else if (racing && car.armor < car.armorMax) car.armor = Math.min(car.armorMax, car.armor + 2.5 * dt); // slow repair
   }
 
   private collide() {
@@ -1694,6 +1770,7 @@ export class Game {
     if (view) this.env.update(view, this.selecting ? this.showroom.spot : this.focusCar()?.pos ?? view.position, this.time);
     this.updateHud();
     this.boostRumble();
+    if (this.phase === 'race' && Math.floor(this.time * 2) !== this.pupTick) { this.pupTick = Math.floor(this.time * 2); this.refreshPowerups(); }
     const p = this.player;
     const lobbyCar = this.phase === 'lobby' && !this.selecting ? this.focusCar() : undefined;
     if (lobbyCar) this.sfx.engine(lobbyCar.speed, lobbyCar.boosting, true, 0.45); // the attract race, quietly
@@ -1987,7 +2064,7 @@ export class Game {
       pos: car ? ranked.indexOf(car) + 1 : 0, total: this.cars.length,
       lap: car ? Math.max(1, Math.min(car.lap, LAPS)) : 1, laps: LAPS, time: this.raceTime,
       speed: car?.speed ?? 0, spice: car?.spice ?? 0, water: Math.max(0, car?.water ?? 0), heat: car?.heat ?? 0,
-      boosting: !!car?.boosting, danger: lp.cam.danger, armor: car?.armor ?? MAX_ARMOR, ko: (car?.koT ?? 0) > 0,
+      boosting: !!car?.boosting, danger: lp.cam.danger, armor: car ? (car.armor / car.armorMax) * 100 : MAX_ARMOR, ko: (car?.koT ?? 0) > 0,
       order: ranked.map((c) => this.cars.indexOf(c)),
     };
   }

@@ -8,7 +8,7 @@ import { apiPlugin } from './server/api.ts';
 const http = process.env.HTTP === '1';
 
 export default defineConfig(({ mode }) => ({
-  // server-only settings (Bachs keys, DB path) come from .env — never exposed to the browser
+  // server-only settings (DB path) come from .env — never exposed to the browser
   plugins: [...(http ? [] : [basicSsl()]), relayPlugin(), apiPlugin(loadEnv(mode, process.cwd(), ''))],
   // allowedHosts: Cloudflare quick tunnels (cloudflared tunnel --url …) give a trusted https://….trycloudflare.com address,
   // which phones can install the app from and reach from any network.

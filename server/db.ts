@@ -5,8 +5,7 @@ import { dirname } from 'node:path';
 export type DB = DatabaseSync;
 
 /**
- * Accounts, sessions, power-up orders and what each player owns.
- * Money is stored in minor units (kobo for NGN) so it is always an exact integer.
+ * Accounts, sessions and the power-ups each player owns.
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS users (
@@ -25,21 +24,6 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 
-CREATE TABLE IF NOT EXISTS orders (
-  id TEXT PRIMARY KEY,                    -- our reference, also sent to Bachs
-  user_id INTEGER NOT NULL REFERENCES users(id),
-  item TEXT NOT NULL,
-  amount_minor INTEGER NOT NULL,
-  currency TEXT NOT NULL,
-  status TEXT NOT NULL,                   -- pending | paid | expired | cancelled | failed
-  checkout_id TEXT UNIQUE,
-  payment_id TEXT,
-  paid_via TEXT,                          -- confirm (server check) | webhook
-  created_at INTEGER NOT NULL,
-  paid_at INTEGER
-);
-CREATE INDEX IF NOT EXISTS orders_user ON orders(user_id, created_at);
-
 CREATE TABLE IF NOT EXISTS inventory (
   user_id INTEGER NOT NULL REFERENCES users(id),
   item TEXT NOT NULL,
@@ -47,11 +31,6 @@ CREATE TABLE IF NOT EXISTS inventory (
   PRIMARY KEY (user_id, item)
 );
 
-CREATE TABLE IF NOT EXISTS webhook_events (
-  id TEXT PRIMARY KEY,                    -- Bachs event id: deliveries are at-least-once
-  type TEXT NOT NULL,
-  received_at INTEGER NOT NULL
-);
 `;
 
 export function openDb(file: string): DB {

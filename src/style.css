@@ -323,7 +323,6 @@ button.small b { margin-left: 4px; color: var(--spice); }
 .shop .own { font-style: normal; color: var(--spice); font-size: 15px; min-width: 2ch; text-align: right; }
 .shop button { padding: 9px 14px; font-size: 14px; }
 .shop button:disabled, .auth button:disabled { opacity: .45; pointer-events: none; }
-.cur { font-style: normal; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; font-weight: 800; margin-right: 1px; }
 
 /* ================= short landscape screens (phones, installed app) ================= */
 @media (max-height: 520px) and (orientation: landscape) {
@@ -441,4 +440,25 @@ button.small b { margin-left: 4px; color: var(--spice); }
   .tright .tbtn { width: 76px; height: 76px; font-size: 13px; }
   .tright [data-t=drift] { right: 88px; }
   .tright [data-t=brake] { right: 14px; bottom: 90px; width: 54px; height: 54px; font-size: 10px; }
+}
+
+/* ---- race power-up tray ---- */
+.pups { position: absolute; left: 50%; bottom: calc(150px + var(--safe-b)); transform: translateX(-50%); display: flex; gap: 6px; pointer-events: auto; }
+.pup { display: grid; grid-template-columns: auto auto; grid-template-rows: auto auto; column-gap: 6px; align-items: center; padding: 5px 10px 5px 6px;
+  font-family: var(--hud); font-size: 12px; letter-spacing: .06em; color: #ffe2c0; background: rgba(20,10,4,.72); box-shadow: inset 0 0 0 1px rgba(255,200,140,.45); }
+.pup kbd { grid-row: span 2; font: 13px var(--display); color: var(--ink); background: var(--spice); padding: 3px 6px; transform: skewX(-8deg); }
+.pup span { text-transform: uppercase; }
+.pup em { font-style: normal; font-size: 10px; opacity: .8; }
+.pup.on { box-shadow: inset 0 0 0 2px #7fe0ff, 0 0 14px rgba(127,224,255,.5); }
+.pup.used:not(.on) { opacity: .4; }
+.pup:disabled { pointer-events: none; }
+.sheet kbd { font: 11px var(--display); color: var(--ink); background: var(--spice); padding: 1px 5px; margin-right: 4px; }
+.hud.split .pups { display: none; }
+@media (pointer: coarse) and (max-height: 520px) {
+  /* phones: a column on the left, between the lap counter and the TILT button */
+  .pups { left: max(12px, var(--safe-l)); bottom: auto; top: calc(max(6px, var(--safe-t)) + 84px); transform: none; flex-direction: column; gap: 4px; }
+  .pup { padding: 3px 8px 3px 4px; font-size: 10px; }
+  .pup kbd { font-size: 11px; padding: 2px 5px; }
+  /* TILT moves beside the steering arrows to make room for the tray */
+  .tilt-toggle { top: auto; bottom: calc(27px + var(--safe-b)); left: calc(180px + var(--safe-l)); right: auto; }
 }

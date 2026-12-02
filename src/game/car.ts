@@ -24,7 +24,7 @@ export interface NetState {
   boosting: boolean; drifting: boolean; grounded: boolean; stunned: boolean;
   lap: number; idx: number; finished: boolean; finishTime: number;
   heat: number; water: number; spice: number; at: number;
-  ko: boolean; shield: boolean;
+  ko: boolean; shield: boolean; immune: boolean;
 }
 
 const GRAVITY = 24; // heavier than real life — snappier jumps
@@ -74,6 +74,11 @@ export class Car {
   armor = MAX_ARMOR;
   koT = 0; // > 0 while knocked out (counts down to the respawn)
   shield = 0; // > 0 while protected after a respawn
+  // power-ups (cars are rebuilt every race, so these reset on their own)
+  armorMax = MAX_ARMOR; // Plasteel Plating raises it
+  powerShield = false; // Shield Generator: absorbs the next knockout
+  stillsuit = false; // Stillsuit: no water loss
+  readonly usedPowerups = new Set<string>(); // each type once per race
   hitCd = 0; // short gap between counted hits
   lastHitBy: string | null = null;
 
@@ -330,10 +335,11 @@ export class Car {
     this.spice = n.spice;
     this.koT = n.ko ? Math.max(this.koT, 0.1) : 0;
     this.shield = n.shield ? Math.max(this.shield, 0.1) : 0;
+    this.wormImmune = n.immune ? Math.max(this.wormImmune, 0.3) : 0; // decoy / respawn grace on the owner's screen
   }
 
   snapshot(): (number | string)[] {
-    const flags = (this.boosting ? 1 : 0) | (this.drifting ? 2 : 0) | (this.grounded ? 4 : 0) | (this.finished ? 8 : 0) | (this.stunned > 0 ? 16 : 0) | (this.koT > 0 ? 32 : 0) | (this.shield > 0 ? 64 : 0);
+    const flags = (this.boosting ? 1 : 0) | (this.drifting ? 2 : 0) | (this.grounded ? 4 : 0) | (this.finished ? 8 : 0) | (this.stunned > 0 ? 16 : 0) | (this.koT > 0 ? 32 : 0) | (this.shield > 0 ? 64 : 0) | (this.wormImmune > 0 ? 128 : 0);
     const r = (v: number, p = 100) => Math.round(v * p) / p;
     return [this.id, r(this.pos.x), r(this.pos.y), r(this.pos.z), r(this.vel.x), r(this.vy), r(this.vel.z),
       r(this.yaw, 1000), r(this.yawRate, 1000), r(this.input.steer), flags, this.lap, this.idx,
@@ -347,7 +353,7 @@ export class Car {
       s: {
         x: a[1] as number, y: a[2] as number, z: a[3] as number, vx: a[4] as number, vy: a[5] as number, vz: a[6] as number,
         yaw: a[7] as number, yawRate: a[8] as number, steer: a[9] as number,
-        boosting: !!(f & 1), drifting: !!(f & 2), grounded: !!(f & 4), finished: !!(f & 8), stunned: !!(f & 16), ko: !!(f & 32), shield: !!(f & 64),
+        boosting: !!(f & 1), drifting: !!(f & 2), grounded: !!(f & 4), finished: !!(f & 8), stunned: !!(f & 16), ko: !!(f & 32), shield: !!(f & 64), immune: !!(f & 128),
         lap: a[11] as number, idx: a[12] as number, finishTime: a[13] as number,
         heat: a[14] as number, water: a[15] as number, spice: a[16] as number, at: performance.now(),
       },

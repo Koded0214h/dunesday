@@ -114,6 +114,7 @@ export class Hud {
           <div class="spd"><b>0</b><span>KM/H</span></div>
           <div class="boostflag">BOOST</div>
         </div>
+        <div class="pups"></div>
         <div class="toast"></div>
         <div class="count"></div>
       </div>
@@ -236,6 +237,20 @@ export class Hud {
   get tiltToggle() { return this.el.tiltToggle; }
   get driverButton() { return this.el.driver; }
   get gfxButton() { return this.el.gfx; }
+  /** Tapped a power-up chip in the race tray. */
+  onPowerup: (id: string) => void = () => {};
+  private pupKey = '';
+  /** Race tray: one chip per power-up you hold (key number, short name, stock), lit while active, dimmed once used. */
+  setPowerups(list: { id: string; name: string; key: number; count: number; used: boolean; active: boolean }[]) {
+    const el = this.root.querySelector<HTMLElement>('.pups');
+    if (!el) return;
+    const key = JSON.stringify(list);
+    if (key === this.pupKey) return;
+    this.pupKey = key;
+    el.innerHTML = list.map((p) => `<button class="pup${p.used ? ' used' : ''}${p.active ? ' on' : ''}" data-id="${p.id}" ${p.used ? 'disabled' : ''}>
+      <kbd>${p.key}</kbd><span>${escapeHtml(p.name.split(' ')[0])}</span><em>${p.used ? (p.active ? 'ON' : '✓') : `×${p.count}`}</em></button>`).join('');
+    el.querySelectorAll<HTMLElement>('.pup').forEach((b) => b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.onPowerup(b.dataset.id!); }));
+  }
   setGfx(label: string) { this.el.gfxName.textContent = label; }
   soundHint(v: boolean) { this.el.soundhint.classList.toggle('hidden', !v); }
   setDriver(name: string, color: string) { this.el.driverName.textContent = name; this.el.driverName.style.color = color; }

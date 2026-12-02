@@ -2,25 +2,20 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin, Connect } from 'vite';
 import { openDb, type DB } from './db.ts';
 import { validateCredentials, register, login, createSession, userForSession, endSession, pruneSessions, Limiter, SESSION_DAYS, type User } from './auth.ts';
-import { Bachs, BachsError } from './bachs.ts';
-import { POWERUPS, PRICE, isPowerup, inventory, recentOrders, startCheckout, confirmOrder, confirmByCheckout, handleWebhook, usePowerup } from './shop.ts';
+import { POWERUPS, MAX_STOCK, isPowerup, inventory, claimPowerup, usePowerup } from './shop.ts';
 
 /**
- * Accounts, sessions and power-up payments under /api:
+ * Accounts, sessions and power-ups under /api:
  *   POST /api/auth/register | /api/auth/login | /api/auth/logout
  *   GET  /api/me                  → signed-in user + owned power-ups
- *   GET  /api/shop                → catalogue + price
- *   POST /api/shop/checkout       → { orderId, checkoutUrl } for the Bachs overlay
- *   POST /api/shop/confirm        → ask Bachs whether that order is paid; hands over the power-up once
- *   GET  /api/shop/orders         → recent orders
- *   POST /api/inventory/use       → spend one charge
- *   POST /api/pay/webhook         → Bachs webhooks (signed)
+ *   GET  /api/shop                → power-up catalogue
+ *   POST /api/shop/claim          → add one free charge of a power-up (up to MAX_STOCK)
+ *   POST /api/inventory/use       → spend one charge (used in a race)
  */
-export interface ApiEnv { APP_URL?: string; DUNESDAY_DB?: string; BACHS_SECRET_KEY?: string; BACHS_WEBHOOK_SECRET?: string; BACHS_API_BASE?: string }
+export interface ApiEnv { DUNESDAY_DB?: string }
 
 const COOKIE = 'dd_sid';
 const JSON_LIMIT = 16 * 1024;
-const WEBHOOK_LIMIT = 512 * 1024;
 
 class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 
@@ -82,10 +77,6 @@ const ip = (req: IncomingMessage) => req.socket.remoteAddress ?? '?';
 export function createApi(env: ApiEnv) {
   const db: DB = openDb(env.DUNESDAY_DB || 'data/dunesday.db');
   pruneSessions(db);
-  const bachs = env.BACHS_SECRET_KEY
-    ? new Bachs({ secretKey: env.BACHS_SECRET_KEY, webhookSecret: env.BACHS_WEBHOOK_SECRET, baseUrl: env.BACHS_API_BASE })
-    : null;
-  const appUrl = env.APP_URL && /^https:\/\//.test(env.APP_URL) ? env.APP_URL.replace(/\/$/, '') : undefined;
   const ipLimit = new Limiter(30, 600); // sign-in/up attempts per address per 10 min
   const nameLimit = new Limiter(8, 900); // failed sign-ins per username per 15 min
 
@@ -95,7 +86,7 @@ export function createApi(env: ApiEnv) {
     const method = req.method ?? 'GET';
     const user = userForSession(db, cookies(req)[COOKIE]);
     const needUser = () => { if (!user) throw new HttpError(401, 'Sign in first'); return user; };
-    if (method === 'POST' && path !== '/pay/webhook' && !sameOrigin(req)) throw new HttpError(403, 'Cross-site request');
+    if (method === 'POST' && !sameOrigin(req)) throw new HttpError(403, 'Cross-site request');
 
     if (method === 'POST' && (path === '/auth/register' || path === '/auth/login')) {
       if (!ipLimit.take(ip(req))) throw new HttpError(429, 'Too many attempts — try again in a few minutes');
@@ -124,47 +115,20 @@ export function createApi(env: ApiEnv) {
     }
     if (method === 'GET' && path === '/me') return send(res, 200, user ? me(user) : { user: null, inventory: {} });
 
-    if (method === 'GET' && path === '/shop') {
-      return send(res, 200, {
-        items: POWERUPS.map((p) => ({ ...p, price: { amount: (PRICE.minor / 100).toFixed(2), currency: PRICE.currency } })),
-        payments: !!bachs, sandbox: bachs?.sandbox ?? null,
-      });
-    }
-    if (method === 'POST' && path === '/shop/checkout') {
+    if (method === 'GET' && path === '/shop') return send(res, 200, { items: POWERUPS, max: MAX_STOCK });
+    if (method === 'POST' && path === '/shop/claim') {
       const u = needUser();
-      if (!bachs) throw new HttpError(503, 'Payments are not set up on this server');
       const { item } = await readJson(req);
       if (!isPowerup(item)) throw new HttpError(400, 'Unknown power-up');
-      return send(res, 200, await startCheckout(db, bachs, u, item, appUrl));
+      if (!claimPowerup(db, u.id, item)) throw new HttpError(409, `You already have ${MAX_STOCK}`);
+      return send(res, 200, { inventory: inventory(db, u.id) });
     }
-    if (method === 'POST' && path === '/shop/confirm') {
-      const u = needUser();
-      if (!bachs) throw new HttpError(503, 'Payments are not set up on this server');
-      const { orderId, checkoutId } = await readJson(req);
-      if (typeof checkoutId === 'string') return send(res, 200, { ...(await confirmByCheckout(db, bachs, u.id, checkoutId)), inventory: inventory(db, u.id) });
-      if (typeof orderId !== 'string') throw new HttpError(400, 'orderId required');
-      const r = await confirmOrder(db, bachs, u.id, orderId);
-      return send(res, 200, { ...r, inventory: inventory(db, u.id) });
-    }
-    if (method === 'GET' && path === '/shop/orders') return send(res, 200, { orders: recentOrders(db, needUser().id) });
     if (method === 'POST' && path === '/inventory/use') {
       const u = needUser();
       const { item } = await readJson(req);
       if (!isPowerup(item)) throw new HttpError(400, 'Unknown power-up');
       if (!usePowerup(db, u.id, item)) throw new HttpError(409, 'None left');
       return send(res, 200, { inventory: inventory(db, u.id) });
-    }
-    if (method === 'POST' && path === '/pay/webhook') {
-      if (!bachs) throw new HttpError(503, 'Payments are not set up');
-      const raw = await readRaw(req, WEBHOOK_LIMIT);
-      let ev;
-      try { ev = bachs.verifyWebhook(raw, req.headers); } catch (e) {
-        console.warn('[pay] rejected webhook:', (e as Error).message);
-        throw new HttpError(400, 'Bad signature'); // 4xx: Bachs won't retry a bad signature
-      }
-      const outcome = handleWebhook(db, ev); // throws → 500 → Bachs retries
-      console.log(`[pay] webhook ${ev.type} ${ev.id}: ${outcome}`);
-      return send(res, 200, { received: true });
     }
     throw new HttpError(404, 'Not found');
   }
@@ -175,15 +139,11 @@ export function createApi(env: ApiEnv) {
     if (path.startsWith('/lan') || path.startsWith('/rooms')) return next();
     route(req, res, path).catch((e) => {
       if (e instanceof HttpError) return send(res, e.status, { error: e.message });
-      if (e instanceof BachsError) {
-        console.error(`[pay] Bachs ${e.status} ${e.code}: ${e.message} (request ${e.requestId ?? '-'})`);
-        return send(res, 502, { error: 'The payment service had a problem — please try again' });
-      }
       console.error('[api]', e);
       return send(res, 500, { error: 'Server error' });
     });
   };
-  return { handler, db, bachs };
+  return { handler, db };
 }
 
 export function apiPlugin(env: ApiEnv): Plugin {
@@ -192,9 +152,7 @@ export function apiPlugin(env: ApiEnv): Plugin {
   return {
     name: 'dunesday-api',
     configureServer(server) {
-      const a = get();
-      server.middlewares.use('/api', a.handler);
-      console.log(a.bachs ? `[pay] Bachs ${a.bachs.sandbox ? 'sandbox' : 'LIVE'} · ${a.bachs.baseUrl}` : '[pay] BACHS_SECRET_KEY not set — shop runs without payments');
+      server.middlewares.use('/api', get().handler);
     },
     configurePreviewServer(server) { server.middlewares.use('/api', get().handler); },
   };
