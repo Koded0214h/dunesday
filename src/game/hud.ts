@@ -125,7 +125,7 @@ export class Hud {
           <div class="ab-btns">
             <button class="ab-btn ab-atk" data-m="atk"><kbd>Q</kbd><i>⚔</i><span></span></button>
             <button class="ab-btn ab-def" data-m="def"><kbd>E</kbd><i>🛡</i><span></span></button>
-            <button class="ab-btn ab-thump" data-m="thump"><kbd>T</kbd><i>⬇</i><span>PLANT THUMPER</span></button>
+            <button class="ab-btn ab-thump" data-m="thump"><kbd>T</kbd><i>⬇</i><span><em class="ab-long">PLANT </em>THUMPER</span></button>
           </div>
         </div>
         <div class="trial hidden">
@@ -440,7 +440,7 @@ export class Hud {
     this.el.heat.style.transform = `scaleX(${s.heat / 100})`;
     this.el.heatBox.classList.toggle('hot', s.heat > 70);
     this.el.water.closest('.meter')!.classList.toggle('low', s.water < 30);
-    this.el.warn.classList.toggle('show', s.danger > 0.05);
+    this.el.warn.classList.toggle('show', s.danger > 0.05 && !this.trialOn); // the trial overlay says it instead
     this.el.vignette.style.opacity = String(Math.min(1, s.danger * 1.2));
     const key = s.order.join(',');
     if (key !== this.lastOrder && this.racers.length) {

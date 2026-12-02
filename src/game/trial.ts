@@ -20,10 +20,35 @@ export const CALL_TIME = 6; // seconds from the thumper to the worm arriving
 export const RING_TIME = 1.5; // the closing ring (and the rearing head) for this long before it arrives
 export const HOOK_WINDOW = 0.3; // ± seconds around the arrival that count as a hook
 const START_DIST = 125; // metres away when it first breaks the surface
-const END_DIST = 8; // it rears up this far in front of you
-const R = 4.4; // body radius
+const END_DIST = 9; // it rears up this far in front of you
+const R = 6; // body radius (the hunting worm is 7.2)
 const SEG = 22;
 const SP = 3.3; // spacing between spine points
+
+const BREACH = [0.95, 0.85, 0.62, 0.38, 0.18, 0.05]; // how far each front segment rides above the sand
+
+/** A glowing down-chevron drawn once: the "it's over there" marker. */
+let markerTex: THREE.CanvasTexture | null = null;
+function markerTexture() {
+  if (markerTex) return markerTex;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  const g = cv.getContext('2d')!;
+  g.lineJoin = 'round';
+  const chevron = () => { g.beginPath(); g.moveTo(22, 34); g.lineTo(64, 96); g.lineTo(106, 34); g.lineTo(64, 58); g.closePath(); };
+  g.shadowColor = 'rgba(255,90,20,0.9)';
+  g.shadowBlur = 18;
+  chevron();
+  g.fillStyle = '#ff6a1f';
+  g.fill();
+  g.shadowBlur = 0;
+  g.lineWidth = 7;
+  g.strokeStyle = '#2a0e04';
+  g.stroke();
+  markerTex = new THREE.CanvasTexture(cv);
+  markerTex.colorSpace = THREE.SRGBColorSpace;
+  return markerTex;
+}
 
 const SAND = new THREE.Color('#d9a467');
 const SAND_PALE = new THREE.Color('#ecc996');
@@ -42,6 +67,7 @@ interface Active {
   maw: WormHead;
   spine: THREE.Vector3[];
   headPos: THREE.Vector3;
+  marker: THREE.Sprite;
 }
 
 export class MakerTrials {
@@ -76,9 +102,17 @@ export class MakerTrials {
     const body = new WormBody(R, SEG);
     const maw = buildHead(R);
     maw.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
+    // no haze on it: a dark shape against the sand reads from far off (fogged, it melts into the dunes)
+    for (const root of [body.mesh, maw.group]) root.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (m) for (const x of Array.isArray(m) ? m : [m]) (x as THREE.MeshStandardMaterial).fog = false;
+    });
     const spine = Array.from({ length: SEG }, () => new THREE.Vector3());
-    this.scene.add(thumper, body.mesh, maw.group);
-    const a: Active = { car, t: 0, thumper, head, side: Math.random() < 0.5 ? -1 : 1, lastThump: -1, ending: -1, ok: false, body, maw, spine, headPos: new THREE.Vector3() };
+    const marker = new THREE.Sprite(new THREE.SpriteMaterial({ map: markerTexture(), depthTest: false, depthWrite: false, sizeAttenuation: false, fog: false, transparent: true }));
+    marker.renderOrder = 1000;
+    marker.visible = false;
+    this.scene.add(thumper, body.mesh, maw.group, marker);
+    const a: Active = { car, t: 0, thumper, head, side: Math.random() < 0.5 ? -1 : 1, lastThump: -1, ending: -1, ok: false, body, maw, spine, headPos: new THREE.Vector3(), marker };
     this.active.set(car, a);
     this.pose(a, 0);
     // the thumper drives into the sand
@@ -100,6 +134,7 @@ export class MakerTrials {
     if (!a || a.ending >= 0) return;
     a.ending = 0;
     a.ok = ok;
+    a.marker.visible = false;
     if (ok) this.scene.remove(a.body.mesh, a.maw.group);
   }
 
@@ -108,7 +143,8 @@ export class MakerTrials {
   private remove(car: Car) {
     const a = this.active.get(car);
     if (!a) return;
-    this.scene.remove(a.thumper, a.body.mesh, a.maw.group);
+    this.scene.remove(a.thumper, a.body.mesh, a.maw.group, a.marker);
+    a.marker.material.dispose();
     this.active.delete(car);
   }
 
@@ -168,17 +204,27 @@ export class MakerTrials {
       s.x = hx + ax * i * SP + rx * sway;
       s.z = hz + az * i * SP + rz * sway;
       const g = this.ground(s.x, s.z);
-      // mostly under the sand, with humps rolling down the back; the head and neck rear at the end
-      const hump = Math.max(0, Math.sin(a.t * 3.2 - i * 0.55)) * R * 1.05;
+      // head and shoulders plough along above the sand, big humps roll down the back; the head rears at the end
+      const hump = Math.max(0, Math.sin(a.t * 2.6 - i * 0.5)) * R * 1.25 * Math.min(1, i / 3);
       const neck = i === 0 ? 1 : i === 1 ? 0.7 : i === 2 ? 0.35 : i === 3 ? 0.12 : 0;
-      const up = -R * 0.3 + hump * 0.8 * (1 - rear * neck) + rear * neck * R * 2.2 - dive * R * 3;
+      const breach = i < BREACH.length ? BREACH[i] : 0;
+      const up = -R * 0.25 + (breach * R * 0.9 + hump * 0.9) * (1 - rear * neck) + rear * neck * R * 2.4 - dive * R * 3;
       s.y = g + up;
     }
     a.body.update(a.spine);
     const h0 = a.spine[0], h1 = a.spine[1];
     a.maw.group.position.copy(h0);
     // face the car (and tip up as it rears)
-    a.maw.group.lookAt(h0.x + (h0.x - h1.x), h0.y + (h0.y - h1.y) + rear * 3, h0.z + (h0.z - h1.z));
+    // (charging in, it noses down so you see its armoured crown rather than straight down its throat)
+    a.maw.group.lookAt(h0.x + (h0.x - h1.x), h0.y + (h0.y - h1.y) + rear * 3 - (1 - rear) * 1.6, h0.z + (h0.z - h1.z));
+    // a marker over its head on the player's own screen until it rears (cars ahead can hide the body)
+    a.marker.visible = a.car.local && a.ending < 0 && rear < 0.6;
+    if (a.marker.visible) {
+      a.marker.position.set(h0.x, h0.y + R * 2.6 + Math.sin(a.t * 6) * 0.8, h0.z);
+      const s = 0.13 * (1 + 0.12 * Math.sin(a.t * 9));
+      a.marker.scale.set(s, s, 1);
+      a.marker.material.opacity = 1 - THREE.MathUtils.smoothstep(rear, 0.2, 0.6);
+    }
     const open = Math.max(rear, lunge * (1 - dive));
     for (const p of a.maw.petals) p.rotation.x = -open * 1.05 - 0.05;
     a.maw.throat.emissiveIntensity = 0.5 + open * 2;

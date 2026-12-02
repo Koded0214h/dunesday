@@ -471,15 +471,17 @@ button.small b { margin-left: 4px; color: var(--spice); }
   .ab-btn { padding: 6px 9px 6px 6px; font-size: 10px; }
   .ab-btn kbd { display: none; }
   .ab-btn span { max-width: 92px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ab-long { display: none; } /* "THUMPER" fits; "PLANT THUMP…" didn't */
 }
 
 /* The Maker Trial: plant the thumper, survive the approach, strike on the beat */
-.trial { position: absolute; left: 50%; top: 22%; transform: translateX(-50%); text-align: center; pointer-events: none; z-index: 4; }
+/* the words sit up top (where the worm warning was) so the horizon, where the worm comes from, stays clear */
+.trial { position: absolute; left: 0; right: 0; top: 10%; bottom: 0; text-align: center; pointer-events: none; z-index: 4; }
 .trial.hidden { display: none; }
 .tr-title { display: block; font: 34px var(--display); letter-spacing: .06em; color: #ffd27a; transform: skewX(-8deg);
   filter: drop-shadow(0 3px 0 rgba(20,8,2,.7)) drop-shadow(0 0 16px rgba(255,140,40,.55)); }
 .tr-sub { display: block; margin-top: 6px; font: 13px var(--hud); letter-spacing: .26em; color: #fff6e8; text-shadow: 0 2px 4px rgba(0,0,0,.6); }
-.tr-ring { position: relative; width: 140px; height: 140px; margin: 16px auto 0; }
+.tr-ring { position: absolute; left: 50%; top: 44.5%; width: 140px; height: 140px; transform: translate(-50%, -50%); }
 .tr-target, .tr-close { position: absolute; inset: 0; border-radius: 50%; }
 .tr-target { border: 6px solid rgba(143,211,255,.95); box-shadow: 0 0 22px #39b7ff, inset 0 0 18px rgba(57,183,255,.5); }
 .tr-close { border: 4px solid #ffd27a; transform: scale(var(--k, 2.6)); box-shadow: 0 0 12px rgba(255,170,60,.8); }
@@ -498,5 +500,9 @@ button.small b { margin-left: 4px; color: var(--spice); }
 
 /* full honour: the THUMPER button appears under the hero moves */
 .ab-thump { display: none; }
-.ability.thumper .ab-thump { display: flex; opacity: 1; color: #d9f2ff; box-shadow: inset 0 0 0 2px #3f8cff, 0 0 16px rgba(63,140,255,.75); animation: abPulse .9s ease-in-out infinite; }
+.ability.thumper .ab-thump { display: flex; opacity: 1; color: #d9f2ff; box-shadow: inset 0 0 0 2px #3f8cff, 0 0 16px rgba(63,140,255,.75); animation: thumpPulse .9s ease-in-out infinite; }
+/* (abPulse also re-centres the dial icon with translate(-50%,-50%): on this button it threw it over the dial) */
+@keyframes thumpPulse { 50% { transform: scale(1.06); box-shadow: inset 0 0 0 2px #7fb4ff, 0 0 26px rgba(63,140,255,.95); } }
+.ab-long { font-style: normal; }
+.ab-thump { transform-origin: left center; } /* pulse away from the dial, not over its badge */
 .ability.thumper .ab-thump kbd { background: #3f8cff; color: #04122a; }
