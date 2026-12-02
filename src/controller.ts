@@ -107,7 +107,7 @@ function send() {
   session.send({ t: 'in', s: +steerValue().toFixed(3), g: held.gas, b: held.brake, d: held.drift, x: held.boost, a: autoGas ? 1 : 0 });
 }
 
-function act(a: 'start' | 'reset' | 'pause') {
+function act(a: 'start' | 'reset' | 'pause' | 'attack' | 'defend' | 'thumper' | 'heroNext' | 'heroPrev') {
   session?.send({ t: 'act', a });
   navigator.vibrate?.(15);
 }
@@ -134,6 +134,25 @@ function hold(el: HTMLElement, key: keyof typeof held) {
 document.querySelectorAll<HTMLElement>('[data-k]').forEach((el) => hold(el, el.dataset.k as keyof typeof held));
 
 $('start').addEventListener('click', () => act('start'));
+
+// hero powers, the thumper, the hook and the driver picker fire on touch-down (no click delay)
+function tap(el: HTMLElement, fn: () => void) {
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    el.classList.add('on');
+    fn();
+  });
+  const off = () => el.classList.remove('on');
+  el.addEventListener('pointerup', off);
+  el.addEventListener('pointercancel', off);
+  el.addEventListener('pointerleave', off);
+}
+tap($('atk'), () => act('attack'));
+tap($('def'), () => act('defend'));
+tap($('thump'), () => act('thumper'));
+tap($('trial'), () => { act('attack'); navigator.vibrate?.(30); }); // during the trial any tap on the dash is the hook
+tap($('hprev'), () => act('heroPrev'));
+tap($('hnext'), () => act('heroNext'));
 $('reset').addEventListener('click', () => act('reset'));
 $('cal').addEventListener('click', () => { tilt.center(); flash('Centered'); });
 $('inv').addEventListener('click', () => { tilt.setInvert(!tilt.invert); $('inv').classList.toggle('on', tilt.invert); });
@@ -214,6 +233,7 @@ function onMessage(m: any) {
     case 'track': setTrack(m); break;
     case 'st': renderState(m); break;
     case 'hap': buzz(m.ms, 0.6); break;
+    case 'toast': flash(String(m.text ?? '')); break;
     case 'wait': flash('Race in progress — you\'ll join the next one'); break;
     case 'phase':
       if (m.phase === 'countdown') { tilt.center(); flash('Get ready…'); }
@@ -346,9 +366,86 @@ function renderState(m: any) {
   $('who').style.color = m.color ?? '';
   spice = m.sp;
   document.querySelector('.nos')!.classList.toggle('empty', spice <= 0);
+  renderPowers(m);
   drawSpeedo(m.kmh ?? 0, !!m.bo);
   drawMap(m.cars ?? [], m.w ?? 0);
 }
+
+// Hero powers, honour + the Maker Trial, worm riding, knockouts and the driver picker
+let wasReady = false, wasKo = false, wasRing = false;
+let ring = { v: -1, at: 0 };
+const RING_MS = 1500; // the closing ring's length on the game screen (trial.ts RING_TIME)
+
+function renderPowers(m: any) {
+  const racing = m.phase === 'race' || m.phase === 'countdown';
+  const abil = $('abil');
+  abil.style.setProperty('--hc', m.hc ?? '#ff8a1e');
+  $('atkN').textContent = m.atk ?? 'ATTACK';
+  $('defN').textContent = m.def ?? 'DEFEND';
+  const ready = racing && !!m.rd;
+  abil.classList.toggle('ready', ready);
+  abil.classList.toggle('active', !!m.on);
+  $('charge').style.setProperty('--k', String(Math.min(1, (m.ch ?? 0) / 100)));
+  $('chargeV').textContent = ready ? 'GO' : `${m.ch ?? 0}%`;
+  if (ready && !wasReady) buzz([40, 60, 40], 0.5);
+  wasReady = ready;
+
+  $('armor').style.transform = `scaleX(${(m.ar ?? 100) / 100})`;
+  $('honour').style.transform = `scaleX(${(m.hn ?? 0) / 100})`;
+
+  const thump = racing && !!m.th;
+  $('thump').classList.toggle('hidden', !thump);
+
+  const riding = (m.ride ?? 0) > 0;
+  $('ridebar').classList.toggle('hidden', !riding);
+  abil.classList.toggle('hidden', riding);
+  $('ride').style.transform = `scaleX(${m.ride ?? 0})`;
+
+  const ko = racing && !!m.ko;
+  $('ko').classList.toggle('hidden', !ko);
+  if (ko && !wasKo) buzz(300, 1);
+  wasKo = ko;
+
+  // the trial (the closing ring runs on this phone's clock between the 10 Hz updates)
+  const tr = m.tr || null;
+  const el = $('trial');
+  el.classList.toggle('hidden', !tr);
+  if (tr) {
+    $('trT').textContent = tr.ti;
+    $('trS').textContent = tr.su;
+    $('trK').textContent = tr.st === 'ok' ? '✔' : tr.st === 'bad' ? '✖' : tr.rg >= 0 ? 'HOOK' : 'WAIT…';
+    el.classList.toggle('ok', tr.st === 'ok');
+    el.classList.toggle('bad', tr.st === 'bad');
+    el.classList.toggle('wait', tr.rg < 0 && !tr.st);
+    if (tr.rg >= 0 && !tr.st) {
+      ring = { v: tr.rg, at: performance.now() };
+      if (!wasRing) buzz([120, 60, 120], 1);
+    } else ring.v = -1;
+    if (tr.st === 'ok' && wasRing) buzz([80, 40, 80, 40, 200], 1);
+  } else ring.v = -1;
+  wasRing = !!tr && tr.rg >= 0 && !tr.st;
+
+  // lobby: choose your driver
+  const lobby = m.phase === 'lobby' || m.phase === 'results';
+  $('picker').classList.toggle('hidden', !lobby);
+  if (lobby) {
+    $('hname').textContent = m.hero ?? '–';
+    $('hname').style.color = m.hc ?? '';
+    $('pAtk').textContent = m.atk ?? '';
+    $('pAtkB').textContent = m.atkB ?? '';
+    $('pDef').textContent = m.def ?? '';
+    $('pDefB').textContent = m.defB ?? '';
+  }
+}
+
+function animateRing() {
+  if (ring.v >= 0) {
+    const k = Math.max(0, ring.v - (performance.now() - ring.at) / RING_MS);
+    $('trC').style.setProperty('--k', String(1 + 1.6 * k));
+  }
+  requestAnimationFrame(animateRing);
+}
+requestAnimationFrame(animateRing);
 
 // ---------------------------------------------------------------------------
 // Banner, fullscreen, iOS tip
@@ -382,7 +479,12 @@ if (params.has('preview')) {
   let k = 0;
   setInterval(() => {
     k += 0.1;
-    renderState({ phase: 'race', pos: 3, tot: 6, lap: 2, laps: 3, kmh: Math.round(110 + Math.sin(k) * 40), sp: 62, wa: 48, he: 72, dg: 0, bo: 1,
+    const pv = params.get('preview') || 'race';
+    renderState({ phase: pv === 'lobby' ? 'lobby' : 'race', pos: 3, tot: 6, lap: 2, laps: 3, kmh: Math.round(110 + Math.sin(k) * 40), sp: 62, wa: 48, he: 72, dg: 0, bo: 1,
+      hero: 'CAPTAIN VALOR', hc: '#d9a440', atk: 'SHIELD THROW', def: 'SHIELD UP', atkB: 'The shield hits the car ahead, then ricochets to another', defB: 'Blocks every hit for 5 s; your rams hit twice as hard',
+      ch: pv === 'race' ? 100 : 64, rd: pv === 'race' ? 1 : 0, on: 0, th: pv === 'race' ? 1 : 0, hn: pv === 'race' ? 100 : 40, ar: 70, ko: pv === 'ko' ? 1 : 0,
+      ride: pv === 'ride' ? 0.6 : 0,
+      tr: pv === 'trial' ? { ti: 'HOOK IT!', su: 'STRIKE AS IT REARS · WHEN THE RINGS MEET', rg: (k * 0.67) % 1, st: '' } : 0,
       name: 'Ada', color: '#2f7fa8', cars: [[Math.cos(k / 4) * 220, Math.sin(k / 4) * 180, '#2f7fa8', 1], [150, 120, '#b33a2a', 0], [-200, 60, '#3f9b4f', 0]], w: [100, -150] });
   }, 100);
 }

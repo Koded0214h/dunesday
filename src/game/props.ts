@@ -899,10 +899,14 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
     scene.add(shadowed(mound, true, true), disc);
   }
 
+  const arrows = buildPathArrows(world);
+  scene.add(arrows.mesh);
+
   return {
     colliders, startLights, boostPadMat, geyserVents, geyserMounds,
     update(time: number) {
       boostPadMat.uniforms.uTime.value = time;
+      arrows.time.value = time;
       flagTime.value = time;
       for (const f of flicker) {
         f.m.emissiveIntensity = f.blink ? (Math.sin(time * 2.4) > 0.6 ? f.base : 0.25) : f.base * (0.85 + 0.15 * Math.sin(time * 9 + f.ph) * Math.sin(time * 3.1));
@@ -913,3 +917,85 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
 
 const flagTime = { value: 0 };
 const xz = (v: THREE.Vector3) => ({ x: v.x, z: v.z });
+
+/**
+ * Chevrons painted down the racing line, pointing the way round, with a pulse of light running along
+ * them in the direction of travel. Closer together through the bends; none over the Red Chasm's gap.
+ */
+function buildPathArrows(world: World) {
+  const t = world.track;
+  // one chevron, flat on the ground, pointing along +z
+  const shape = new THREE.Shape();
+  const W = 3.4, L = 3.8, T = 1.3; // half width, length, arm thickness (long: it's seen at a low angle)
+  shape.moveTo(0, L * 0.5);
+  shape.lineTo(W, -L * 0.5);
+  shape.lineTo(W - T, -L * 0.5);
+  shape.lineTo(0, L * 0.5 - T * 0.95);
+  shape.lineTo(-(W - T), -L * 0.5);
+  shape.lineTo(-W, -L * 0.5);
+  shape.closePath();
+  const geo = new THREE.ShapeGeometry(shape);
+  geo.rotateX(Math.PI / 2); // shape y → world z: the tip points forward (+z)
+
+  const spots: { i: number }[] = [];
+  const curvature = (i: number) => {
+    const a = t.tan[(i - 4 + t.N) % t.N], b = t.tan[(i + 4) % t.N];
+    return Math.abs(a.x * b.z - a.z * b.x);
+  };
+  const ch = t.chasm;
+  const inGap = (i: number) => t.pit[i] || (ch.b > ch.a && i >= ch.a - 4 && i <= ch.b + 4);
+  for (let i = 0; i < t.N;) {
+    if (!inGap(i)) spots.push({ i });
+    i += curvature(i) > 0.12 ? 3 : 5; // every 6 m in the bends, 10 m on the straights
+  }
+
+  const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff5a0a'), transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  const time = { value: 0 };
+  mat.onBeforeCompile = (sh) => {
+    sh.uniforms.uTime = time;
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aDist;\nvarying float vDist;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvDist = aDist;')
+      // painted on the sand, which is drawn from a coarser grid: nudge it toward the camera (more with
+      // distance, where the view grazes the ground) so the sand never swallows it; cars and rocks still hide it
+      .replace('#include <project_vertex>', `#include <project_vertex>
+        { vec4 mv = mvPosition; float d = max(1.0, length(mv.xyz)); mv.xyz *= max(0.0, 1.0 - (0.5 + 0.035 * d) / d); gl_Position = projectionMatrix * mv; }`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uTime;\nvarying float vDist;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        // a pulse running down the line every 1.6 s, the way the cars go
+        float k = fract(vDist / 90.0 - uTime * 0.6);
+        float pulse = smoothstep(0.0, 0.08, k) * (1.0 - smoothstep(0.08, 0.35, k));
+        diffuseColor.a *= 0.7 + 0.3 * pulse;
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0, 0.72, 0.2), pulse * 0.8);`);
+  };
+  mat.customProgramCacheKey = () => 'path-arrows';
+
+  const mesh = new THREE.InstancedMesh(geo, mat, spots.length);
+  const dist = new Float32Array(spots.length);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(), fwd = new THREE.Vector3(), right = new THREE.Vector3();
+  const basis = new THREE.Matrix4();
+  spots.forEach(({ i }, k) => {
+    const p = t.pts[i], tan = t.tan[i];
+    const y = world.height(p.x, p.z);
+    // lie flat on the road: follow its slope and banking
+    const e = 1.5;
+    const yF = world.height(p.x + tan.x * e, p.z + tan.z * e), yB = world.height(p.x - tan.x * e, p.z - tan.z * e);
+    fwd.set(tan.x, (yF - yB) / (2 * e), tan.z).normalize();
+    right.set(-tan.z, 0, tan.x);
+    const yR = world.height(p.x + right.x * e, p.z + right.z * e), yL = world.height(p.x - right.x * e, p.z - right.z * e);
+    right.y = (yR - yL) / (2 * e);
+    right.normalize();
+    up.crossVectors(fwd, right).normalize();
+    if (up.y < 0) up.negate();
+    right.crossVectors(up, fwd).normalize();
+    basis.makeBasis(right, up, fwd);
+    q.setFromRotationMatrix(basis);
+    m.compose(new THREE.Vector3(p.x, y + 0.1, p.z), q, new THREE.Vector3(1, 1, 1));
+    mesh.setMatrixAt(k, m);
+    dist[k] = t.cum[i];
+  });
+  geo.setAttribute('aDist', new THREE.InstancedBufferAttribute(dist, 1));
+  mesh.instanceMatrix.needsUpdate = true;
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 1;
+  return { mesh, time };
+}

@@ -11,14 +11,15 @@ import { WormBody, buildHead, type WormHead } from './wormModel';
  *  2. The thumper: at full honour YOU choose when to plant it (T / d-pad left-right / the THUMPER
  *     button). Shai-Hulud answers: you watch it surge toward you across the sand, humps breaking the
  *     surface. Flee to rock and the trial is over.
- *  3. The hook: it rears up in front of you, maw open, as a ring closes on the target. Strike
- *     (attack or defend) then to sink your maker hooks and ride it. Miss and it swallows you.
+ *  3. The hook: it rears up in front of you, maw open, as a ring closes on the target. One tap or
+ *     click anywhere (or attack/defend) then sinks your maker hooks and you ride it. Early taps are
+ *     ignored; leave it too late and it swallows you.
  * This file draws it (the thumper and the approaching worm, on every screen); the rules live in game.ts.
  */
 export const HONOUR_MAX = 100;
 export const CALL_TIME = 6; // seconds from the thumper to the worm arriving
 export const RING_TIME = 1.5; // the closing ring (and the rearing head) for this long before it arrives
-export const HOOK_WINDOW = 0.3; // ± seconds around the arrival that count as a hook
+export const HOOK_WINDOW = 0.5; // seconds after the arrival you can still hook it (any tap once it rears counts)
 const START_DIST = 125; // metres away when it first breaks the surface
 const END_DIST = 9; // it rears up this far in front of you
 const R = 6; // body radius (the hunting worm is 7.2)

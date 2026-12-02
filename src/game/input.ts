@@ -1,7 +1,7 @@
 import { emptyInput, type CarInput } from './car';
 import { TiltSteer } from '../tilt';
 
-export type Action = 'start' | 'reset' | 'pause' | 'attack' | 'defend' | 'thumper';
+export type Action = 'start' | 'reset' | 'pause' | 'attack' | 'defend' | 'thumper' | 'heroNext' | 'heroPrev';
 
 /** What a phone controller sends (see controller.ts). */
 export interface RemoteInput { s: number; g?: number; b: number; d: number; x: number; a?: number }

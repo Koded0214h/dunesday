@@ -79,12 +79,37 @@
           <canvas id="speedo" width="220" height="220"></canvas>
           <canvas id="map" width="220" height="220"></canvas>
         </div>
+        <!-- hero powers: attack / defend, charged during the race -->
+        <div class="abil" id="abil">
+          <button class="ab" id="atk" aria-label="Attack"><i>⚔</i><span id="atkN">ATTACK</span></button>
+          <div class="charge" id="charge"><b id="chargeV">0%</b></div>
+          <button class="ab" id="def" aria-label="Defend"><i>🛡</i><span id="defN">DEFEND</span></button>
+        </div>
+        <button class="thump hidden" id="thump">⬇ PLANT THUMPER</button>
+        <div class="ridebar hidden" id="ridebar"><span>RIDING SHAI-HULUD</span><div class="bar ride"><i id="ride"></i></div></div>
         <div class="dash-bottom">
           <div class="g"><span>SPICE</span><div class="bar spice"><i id="spice"></i></div></div>
           <div class="g"><span>WATER</span><div class="bar water"><i id="water"></i></div></div>
           <div class="lamp" id="lamp" title="Tremor">WORM</div>
+          <div class="g"><span>ARMOUR</span><div class="bar armor"><i id="armor"></i></div></div>
+          <div class="g"><span>HONOUR</span><div class="bar honour"><i id="honour"></i></div></div>
         </div>
         <div class="heat"><i id="heat"></i></div>
+
+        <!-- the Maker Trial: the whole dash becomes the hook button -->
+        <div class="trial hidden" id="trial">
+          <b id="trT"></b><span id="trS"></span>
+          <div class="tr-ring"><i class="tr-target"></i><i class="tr-close" id="trC"></i><em id="trK">HOOK</em></div>
+        </div>
+        <div class="ko hidden" id="ko">KNOCKED OUT<small>respawning…</small></div>
+
+        <!-- lobby: pick your own driver -->
+        <div class="picker hidden" id="picker">
+          <span class="lbl">YOUR DRIVER</span>
+          <div class="pick"><button id="hprev" aria-label="Previous driver">◀</button><b id="hname">–</b><button id="hnext" aria-label="Next driver">▶</button></div>
+          <p><i>⚔</i><span><b id="pAtk"></b><small id="pAtkB"></small></span></p>
+          <p><i>🛡</i><span><b id="pDef"></b><small id="pDefB"></small></span></p>
+        </div>
       </div>
 
       <!-- pedals & levers -->

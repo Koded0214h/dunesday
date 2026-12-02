@@ -70,9 +70,9 @@ Reloading the game screen keeps the same code, and the phone reconnects by itsel
      sand, escaping a worm hunt, near misses, knocking someone out, and a little from spice. Getting knocked out costs 20.
   2. **At full honour, plant the thumper when you're ready:** press **T** (gamepad d-pad left/right, or tap the THUMPER button).
      Shai-Hulud surges toward you across the sand. Stay on open sand (run to rock and the trial ends).
-  3. **Hook it:** as it arrives a gold ring closes on a blue one. Press attack or defend (Q/E, d-pad, or the buttons) as the
-     rings meet, as it rears up in front of you (±0.3 s). Hooked: your hero rides a sandworm for 12 s (much faster, eats any car in front of it, the worm
-     won't hunt you, its own music), then you're straight back in the car at full speed. Too early or too late: it swallows you.
+  3. **Hook it:** as it arrives a gold ring closes on a blue one. Once it rears up in front of you, one tap or click anywhere
+     hooks it (or Q/E, the d-pad, or HOOK on a phone controller). Tapping too early does nothing; wait too long and it takes you. Hooked: your hero rides a sandworm for 12 s (much faster, eats any car in front of it, the worm
+     won't hunt you, its own music), then you're straight back in the car at full speed.
   A good driver fills the bar once a race. AI racers never earn honour.
 - **Ride music:** put your own track at `public/sfx/worm-ride.mp3` (or `.m4a`/`.ogg`/`.wav`) and, optionally,
   `public/sfx/worm-ride.json` with `{ "start": 95, "volume": 1.5 }` to jump to the part you want. Both are gitignored, so

@@ -49,6 +49,7 @@ export interface LocalPlayer {
   source: InputSource;
   name: string;
   hero: number; // index into HEROES
+  heroPicked?: boolean; // chosen on the player's own phone: keep it when the screen's pick changes
   lastSection: number; // for the section banner
   car: Car | null;
   cam: ChaseCam;
@@ -158,6 +159,8 @@ export class Game {
   /** `power` 0..1 sets controller rumble strength (phones just buzz). */
   onHaptic: (lp: LocalPlayer, ms: number | number[], power: number) => void = () => {};
   onPhase: (p: Phase) => void = () => {};
+  /** A message for one player (also sent to their phone controller). */
+  onToast: (lp: LocalPlayer, text: string, kind: 'good' | 'bad' | 'info') => void = () => {};
   onLobbyChange: () => void = () => {};
 
   constructor(canvas: HTMLCanvasElement, uiRoot: HTMLElement) {
@@ -248,6 +251,11 @@ export class Game {
       this.hud.touchRoot.classList.toggle('tilting', this.input.useTilt);
     });
     addEventListener('pointerdown', () => this.unlockAudio());
+    // the Maker Trial: once the worm rears, one tap or click anywhere on this screen hooks it
+    addEventListener('pointerdown', () => {
+      const lp = this.locals[0];
+      if (lp?.car && lp.source.type !== 'pad' && this.trialState.has(lp.car)) this.hookAttempt(lp.car);
+    });
     addEventListener('keydown', () => this.unlockAudio(), { once: true });
 
     this.autoTier = detectTier(r);
@@ -481,7 +489,7 @@ export class Game {
     for (const c of this.showCars.values()) c.model.root.visible = false;
     if (keep) {
       localStorage.setItem('dunesday-hero', HEROES[this.selIndex].id);
-      this.locals.forEach((lp) => (lp.hero = this.heroFor(lp.slot)));
+      this.locals.forEach((lp) => { if (!lp.heroPicked) lp.hero = this.heroFor(lp.slot); });
       this.announceRoster();
     }
     this.locals[0]?.cam.snap();
@@ -860,7 +868,21 @@ export class Game {
   // Flow
   // -------------------------------------------------------------------------
 
+  private lpFor(src: InputSource) {
+    return this.locals.find((l) => JSON.stringify(l.source) === JSON.stringify(src)) ?? (src.type === 'local' ? this.locals[0] : undefined);
+  }
+
   action(a: Action, src: InputSource) {
+    if ((a === 'heroNext' || a === 'heroPrev') && (this.phase === 'lobby' || this.phase === 'results')) {
+      // a phone picks its own driver
+      const lp = this.lpFor(src);
+      if (!lp) return;
+      lp.hero = (lp.hero + (a === 'heroNext' ? 1 : -1) + HEROES.length) % HEROES.length;
+      lp.heroPicked = true;
+      this.announceRoster();
+      this.onLobbyChange();
+      return;
+    }
     if (a === 'start') {
       if (this.paused) { this.paused = false; this.hud.countdown(''); return; }
       if (this.session?.joining) { this.hud.toast('Joining the session…', 'info'); return; }
@@ -869,13 +891,13 @@ export class Game {
         else this.session?.send({ t: 'req-start' }, this.session.leader ?? 'displays');
       }
     } else if (a === 'reset' && this.phase === 'race') {
-      const lp = this.locals.find((l) => JSON.stringify(l.source) === JSON.stringify(src)) ?? (src.type === 'local' ? this.locals[0] : undefined);
+      const lp = this.lpFor(src);
       if (lp?.car) this.tryReset(lp.car, lp);
     } else if (a === 'thumper' && this.phase === 'race') {
-      const lp = this.locals.find((l) => JSON.stringify(l.source) === JSON.stringify(src)) ?? (src.type === 'local' ? this.locals[0] : undefined);
+      const lp = this.lpFor(src);
       this.plantThumper(lp);
     } else if ((a === 'attack' || a === 'defend') && this.phase === 'race') {
-      const lp = this.locals.find((l) => JSON.stringify(l.source) === JSON.stringify(src)) ?? (src.type === 'local' ? this.locals[0] : undefined);
+      const lp = this.lpFor(src);
       this.useAbility(lp, a === 'attack' ? 'atk' : 'def');
     } else if (a === 'pause' && (this.phase === 'race' || this.phase === 'countdown')) {
       if (this.multiDisplay) { this.hud.toast('Can\'t pause a session race', 'info'); return; }
@@ -1126,6 +1148,7 @@ export class Game {
   private lpOf(car: Car) { return this.locals.find((l) => l.car === car); }
 
   private toast(lp: LocalPlayer, text: string, kind: 'good' | 'bad' | 'info') {
+    this.onToast(lp, text, kind);
     if (lp.car && this.trialState.has(lp.car) && this.locals.length === 1) return; // the trial overlay has the stage
     this.hud.toast(text, kind, this.locals.indexOf(lp));
   }
@@ -1330,7 +1353,7 @@ export class Game {
     const lp = this.lpOf(car);
     if (!lp) return;
     if (before < HONOUR_MAX && car.honour >= HONOUR_MAX) {
-      this.toast(lp, matchMedia('(pointer: coarse)').matches ? 'FULL HONOUR: TAP THUMPER WHEN READY' : 'FULL HONOUR: PRESS T TO PLANT THE THUMPER', 'good');
+      this.toast(lp, lp.source.type === 'pad' || matchMedia('(pointer: coarse)').matches ? 'FULL HONOUR: TAP THUMPER WHEN READY' : 'FULL HONOUR: PRESS T TO PLANT THE THUMPER', 'good');
       this.haptic(car, [80, 50, 80, 50, 160], 0.8);
     } else if (why && amt > 0) this.toast(lp, `${why} +${Math.round(amt)} HONOUR`, 'good');
   }
@@ -1421,9 +1444,8 @@ export class Game {
   private hookAttempt(car: Car) {
     const st = this.trialState.get(car);
     if (!st) return false;
-    if (st.judged || st.t < CALL_TIME - RING_TIME) return true; // too soon to strike: ignored (abilities are locked)
-    if (Math.abs(st.t - CALL_TIME) <= HOOK_WINDOW) this.passTrial(car);
-    else this.failTrial(car, 'miss');
+    if (st.judged || st.t < CALL_TIME - RING_TIME) return true; // too soon: ignored, never a miss
+    this.passTrial(car); // one tap anywhere once it rears up is a hook
     return true;
   }
 
@@ -1456,11 +1478,11 @@ export class Game {
   }
 
   /** What the trial overlay shows for this player right now. */
-  private trialHud(car: Car) {
+  private trialHud(car: Car, pad = false) {
     const st = this.trialState.get(car);
     if (!st) return null;
     const touch = matchMedia('(pointer: coarse)').matches;
-    const key = touch ? 'TAP ⚔' : 'Q / E';
+    const key = pad ? 'HOOK' : touch ? 'TAP!' : 'CLICK';
     if (st.judged) {
       if (st.result === 'ok') return { title: 'HOOKED!', sub: 'THE WATER OF LIFE IS YOURS · RIDE SHAI-HULUD', ring: null, key: '✔', state: 'ok' as const };
       const sub = st.why === 'fled' ? 'YOU FLED TO THE ROCK' : st.why === 'ko' ? 'KNOCKED OUT' : st.why === 'miss' ? 'TOO EARLY: THE HOOKS SLIPPED' : 'TOO LATE: IT TOOK YOU';
@@ -1468,8 +1490,8 @@ export class Game {
     }
     const left = CALL_TIME - st.t;
     const m = Math.round(this.trials.distance(car));
-    if (left > RING_TIME) return { title: 'SHAI-HULUD COMES', sub: `${m} M · STAY ON OPEN SAND · HOOK WHEN IT REARS UP`, ring: null, key };
-    return { title: 'HOOK IT!', sub: 'STRIKE AS IT REARS · WHEN THE RINGS MEET', ring: Math.max(0, left / RING_TIME), key };
+    if (left > RING_TIME) return { title: 'SHAI-HULUD COMES', sub: `${m} M · STAY ON OPEN SAND · TAP WHEN IT REARS UP`, ring: null, key };
+    return { title: 'HOOK IT!', sub: touch || pad ? 'TAP ANYWHERE' : 'CLICK ANYWHERE · OR Q / E', ring: Math.max(0, left / RING_TIME), key };
   }
 
   // -------------------------------------------------------------------------
@@ -2381,6 +2403,28 @@ export class Game {
       order: ranked.map((c) => this.cars.indexOf(c)),
       honour: car?.honour ?? 0,
     };
+  }
+
+  /** Driver, abilities, honour, the Maker Trial and worm riding, for a player's phone controller. */
+  padExtras(lp: LocalPlayer) {
+    const car = lp.car;
+    const racing = this.phase === 'race' || this.phase === 'countdown';
+    const hero = (racing ? car?.hero : undefined) ?? HEROES[lp.hero] ?? HEROES[0]; // in the lobby: the pick, not last race's car
+    const def = ABILITIES[hero.id];
+    const out: Record<string, unknown> = {
+      hero: hero.name, hc: hero.ui.b, atk: def.atk.name, def: def.def.name, atkB: def.atk.blurb, defB: def.def.blurb,
+    };
+    if (!car || !racing) return out;
+    const a = car.ab;
+    const tr = this.phase === 'race' ? this.trialHud(car, true) : null;
+    return Object.assign(out, {
+      ch: Math.floor(a.charge * 100), rd: this.abilities.ready(car) ? 1 : 0,
+      on: a.guard > 0 || a.phase > 0 || a.reflect > 0 || a.rage > 0 || a.aura > 0 || a.speed > 0 || a.bash > 0 ? 1 : 0,
+      th: this.phase === 'race' && car.honour >= HONOUR_MAX && !this.trialState.has(car) && car.ride <= 0 ? 1 : 0,
+      hn: Math.round(car.honour), ar: Math.round((car.armor / car.armorMax) * 100), ko: car.koT > 0 ? 1 : 0,
+      ride: car.ride > 0 ? +(car.ride / RIDE_TIME).toFixed(3) : 0,
+      tr: tr ? { ti: tr.title, su: tr.sub, rg: tr.ring === null ? -1 : +tr.ring.toFixed(3), st: tr.state ?? '' } : 0,
+    });
   }
 
   minimapData(lp?: LocalPlayer) {

@@ -156,6 +156,7 @@ game.onHaptic = (lp: LocalPlayer, ms, power) => {
   if (game.isTouch) buzz(ms, power); // this phone is the screen
   game.input.rumblePattern(ms, power); // a gamepad plugged into this screen
 };
+game.onToast = (lp, text, kind) => { if (lp.source.type === 'pad') session.send({ t: 'toast', text, kind }, lp.source.id); };
 game.onPhase = (phase) => {
   for (const lp of game.locals) if (lp.source.type === 'pad') session.send({ t: 'phase', phase }, lp.source.id);
   refreshLobby();
@@ -176,6 +177,7 @@ setInterval(() => {
       name: lp.name, color: lp.car?.style.primary ?? '#ff8a1e',
       cars: mm.cars.map((c) => [Math.round(c.x), Math.round(c.z), c.color, c.mine ? 1 : 0]),
       w: mm.worm ? [Math.round(mm.worm.x), Math.round(mm.worm.z)] : 0,
+      ...game.padExtras(lp),
     }, lp.source.id);
   }
 }, 100);
