@@ -19,10 +19,30 @@ Open **https://localhost:5173** and accept the self-signed certificate warning. 
 
 Reloading the game screen keeps the same code, and the phone reconnects by itself.
 
+The controller is laid out for your thumbs, so you never have to look down: the steering wheel on the left, the
+dashboard (speed, map, bars, the driver picker in the lobby) in the middle, and a **thumb wheel** on the right. The big
+button in the corner is **NOS** (or **GAS** with AUTO GAS off). Round it, one roll of the thumb away, are BRAKE, DRIFT,
+your two **powers** (their rims fill as the charge builds and glow when ready) and the **THUMPER** (its rim is your honour bar).
+During the Maker Trial the power buttons turn green once the worm is in range: any of them rides it.
+**SIZE** (top bar) resizes the buttons: all of them (70-140 %) and the big one on its own; it's remembered on the phone. The phone buzzes when your powers are
+ready, when you hit full honour and when it's time to hook.
+
+### Install it as an app (full screen)
+- **Android / desktop Chrome or Edge:** press **INSTALL APP** in the lobby (or **INSTALL CONTROLLER APP** on the
+  controller's join screen). It opens from your home screen full screen and landscape.
+- **iPhone / iPad:** Share → **Add to Home Screen**, then open it from there (Safari has no install button or fullscreen API).
+- Installing needs a **trusted** HTTPS address, and the dev server's self-signed certificate isn't one. Run
+  `npm run tunnel` (needs [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/),
+  e.g. `brew install cloudflared`) next to `npm run dev` and open the `https://….trycloudflare.com` link it prints.
+  The QR code then points phones at that address too. The link is public while the tunnel runs: stop it when you're done.
+- **Full screen without installing:** phones go full screen at the first tap; on a computer press **F** or the ⛶ button.
+
 ### Other controls
-- Keyboard: WASD/arrows, Space drift, Shift boost, R reset, Enter start, P pause
+- Keyboard: WASD/arrows, Space drift, Shift boost, Q/E powers, T thumper, R reset, Enter start, P pause, F full screen
 - Gamepad: left stick, RT gas, LT brake, RB drift, X boost, Start
-- Touch: on-screen buttons appear when you play directly on a phone
+- Touch (playing directly on a phone, e.g. a multiplayer phone that scanned the QR): ◀ ▶ (or TILT) on the left, and the same
+  thumb wheel as the controller on the right: BOOST under your thumb, BRAKE, DRIFT, both powers and the THUMPER around it.
+  **BUTTON SIZE** in the lobby resizes them (and the steering pads), with the buttons showing while you drag.
 
 ## The game
 - **Title → driver select → race → results.** Pick a driver with arrows / tilt / phone buttons, START to race.
@@ -49,6 +69,9 @@ Reloading the game screen keeps the same code, and the phone reconnects by itsel
 - **Water** = health. Worm hits, crashes and open sand drain it. Three Fremen water caches per lap (+35) refill it.
 - **Hero abilities:** every driver has an ATTACK and a DEFEND that share one charge dial (left of the screen, fills over ~18 s).
   Keys **Q** / **E**, gamepad d-pad up / down, or tap the buttons under the dial. AI racers use theirs too.
+  **Long range:** shots lock on to the nearest rival down the road, in sight or not (missiles, shield throws and stings
+  ~420-450 m, Hawkshot's arrow 650 m). A locked shot follows the road round the bends, then homes in. Thunderstrike reaches
+  240 m, Solar Flare 170 m, Thunderclap 46 m.
   | Hero | Attack | Defend |
   |---|---|---|
   | Iron Maverick | Micro-missiles (3 homing rockets) | Repulsor shield |
@@ -70,9 +93,15 @@ Reloading the game screen keeps the same code, and the phone reconnects by itsel
      sand, escaping a worm hunt, near misses, knocking someone out, and a little from spice. Getting knocked out costs 20.
   2. **At full honour, plant the thumper when you're ready:** press **T** (gamepad d-pad left/right, or tap the THUMPER button).
      Shai-Hulud surges toward you across the sand. Stay on open sand (run to rock and the trial ends).
-  3. **Hook it:** as it arrives a gold ring closes on a blue one. Once it rears up in front of you, one tap or click anywhere
-     hooks it (or Q/E, the d-pad, or HOOK on a phone controller). Tapping too early does nothing; wait too long and it takes you. Hooked: your hero rides a sandworm for 12 s (much faster, eats any car in front of it, the worm
-     won't hunt you, its own music), then you're straight back in the car at full speed.
+  3. **Ride it:** it surges toward you; the HUD counts the metres down. At **50 m everything turns GREEN**: the marker
+     over its head, a ring and a pillar of green light round it, the HUD ("RIDE IT!"), the screen edges and the phone's
+     power buttons. Then one tap or click anywhere (or Q/E, the d-pad, or a green button on the phone) and you're on.
+     It can't be missed: taps before green are ignored, and if it reaches you without a tap you're carried onto it anyway.
+     Driving onto rock or getting knocked out only holds it back until you're on the sand again. Hooked: your hero rides a sandworm for **16 s at ~330 km/h**
+     (a boosting car does ~200). It runs the course on its own and you swing it across the road (steer) to line up rivals.
+     Nothing stops it: it eats any car in front of it, smashes boulders, cairns, masts and wrecks out of its way (they rise
+     back out of the sand once it has gone), and the worm won't hunt you. Then you're back in the car at full speed,
+     pointed down the road.
   A good driver fills the bar once a race. AI racers never earn honour.
 - **Ride music:** put your own track at `public/sfx/worm-ride.mp3` (or `.m4a`/`.ogg`/`.wav`) and, optionally,
   `public/sfx/worm-ride.json` with `{ "start": 95, "volume": 1.5 }` to jump to the part you want. Both are gitignored, so
@@ -82,6 +111,14 @@ Reloading the game screen keeps the same code, and the phone reconnects by itsel
   Watch for the travelling sand bulge, then the swirling vortex. Swerve, brake or boost to dodge, or reach rock to be safe.
   Rock sections (straight, graveyard, canyon, ruins) are marked as SAFE GROUND when you enter them.
 - Drift (hold while turning) charges a mini-turbo. Clean landings give a small boost.
+
+## Graphics and phones
+- **AUTO** picks a tier from the device and adjusts render resolution to hold ~60 fps (GRAPHICS in the lobby cycles AUTO/LOW/MID/HIGH).
+- Phones render at 1.5× (low) to 2× (mid) their CSS pixels, so the image is sharp on dense screens. Auto mode backs off if the frame rate drops.
+- What keeps it fast: the terrain and merged rock scenery are tiles (the camera and shadow pass skip what they can't see);
+  lighter boulders below the high tier; small car parts drop out for far-off cars and never cast shadows; one shadow
+  update per frame however many players share the screen (every other frame on low); a lighter terrain shader on low.
+  On a typical race frame that took the phone tier from ~2.1M triangles / ~560 draw calls to ~0.8M / ~390.
 
 ## Debug URLs
 - `/?demo`: the player car drives itself
@@ -106,6 +143,10 @@ src/game/cars.ts     the four car classes, wheels, liveries
 src/game/heroes.ts   driver roster, rig, costumes, poses (incl. the worm-riding pose)
 src/game/abilities.ts hero abilities: definitions, projectiles, hazards, effects, AI use
 src/game/ride.ts     riding a sandworm (and the water cache model)
+src/game/wreck.ts    what a ridden worm smashes: debris, rubble you can drive through, rising back out of the sand
+src/game/chunk.ts    splits the terrain and merged scenery into tiles so off-screen parts are skipped
+src/pwa.ts           installable app + full screen (game screen and controller)
+src/btnsize.ts       touch button sizes (saved per device, shared by the controller and the game)
 src/game/trial.ts    the Maker Trial: thumper, wormsign bulge, timing constants
 src/game/wormModel.ts sandworm model (armoured body, three-petal maw, teeth, skin shader), shared by every worm
 src/game/car.ts      arcade buggy physics

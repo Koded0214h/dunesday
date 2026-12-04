@@ -7,7 +7,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "dev:http": "HTTP=1 vite"
+    "dev:http": "HTTP=1 vite",
+    "tunnel": "cloudflared tunnel --url https://localhost:5173 --no-tls-verify"
   },
   "repository": {
     "type": "git",

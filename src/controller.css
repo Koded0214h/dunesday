@@ -38,7 +38,7 @@ header { position: absolute; top: 0; left: 0; right: 0; height: 40px; display: f
 .mini.on { background: #ff8a1e; color: #1d130c; }
 .mini.start { background: linear-gradient(180deg, #ffb45c, #ff7a1e); color: #1d130c; }
 
-.cockpit { position: absolute; inset: 40px 0 0 0; display: grid; grid-template-columns: 36% 28% 36%;
+.cockpit { position: absolute; inset: 40px 0 0 0; display: grid; grid-template-columns: 1fr 28% var(--rc, 36%);
   padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 
 /* steering */
@@ -74,33 +74,6 @@ header { position: absolute; top: 0; left: 0; right: 0; height: 40px; display: f
 .heat i { display: block; height: 100%; transform-origin: left; transform: scaleX(0); background: linear-gradient(90deg, #f6c27a, #ff3b28); }
 @keyframes blink { to { opacity: .45; } }
 
-/* pedals & levers */
-.right { position: relative; }
-.pedal { position: absolute; bottom: 4%; border-radius: 14px 14px 10px 10px; display: grid; place-items: end center; padding-bottom: 8px;
-  font-family: 'Michroma', sans-serif; font-size: 9px; letter-spacing: .15em; color: rgba(255,235,210,.6);
-  background: repeating-linear-gradient(0deg, #3b3632 0 5px, #2a2623 5px 10px); border: 2px solid #55504b;
-  box-shadow: 0 8px 0 #0d0a08, 0 14px 20px rgba(0,0,0,.5); transform-origin: bottom center; transition: transform .06s; }
-.pedal.on { transform: perspective(300px) rotateX(18deg) translateY(4px); box-shadow: 0 3px 0 #0d0a08, 0 6px 10px rgba(0,0,0,.5); }
-.pedal.gas { right: 7%; width: 24%; height: 58%; }
-.pedal.gas.on { border-color: #ff8a1e; color: #ffb45c; }
-.pedal.brake { right: 35%; width: 30%; height: 38%; }
-.pedal.brake.on { border-color: #ff5a40; color: #ff7a66; }
-.right.auto .pedal.gas { opacity: .4; }
-.nos { position: absolute; right: 8%; top: 4%; width: min(24vh, 24%); aspect-ratio: 1; border-radius: 50%; display: grid; place-items: center;
-  background: radial-gradient(circle at 40% 35%, #ff6a50, #b31a10 70%); border: 4px solid #3a2a22;
-  box-shadow: 0 6px 0 #1a0f0a, 0 0 0 6px rgba(255,80,40,.12); }
-.nos-cap { font-family: 'Michroma', sans-serif; font-size: 12px; color: #fff; letter-spacing: .1em; text-shadow: 0 1px 2px rgba(0,0,0,.6); }
-.nos.on { transform: translateY(4px); box-shadow: 0 2px 0 #1a0f0a, 0 0 26px rgba(255,120,40,.9); }
-.nos.empty { filter: grayscale(.7) brightness(.7); }
-.handbrake { position: absolute; left: 6%; top: 6%; bottom: 10%; width: 22%; border-radius: 12px; background: rgba(255,255,255,.04);
-  border: 1px solid rgba(255,235,210,.12); display: flex; flex-direction: column; align-items: center; justify-content: flex-end; padding-bottom: 6px; }
-.handbrake span { font-family: 'Michroma', sans-serif; font-size: 8px; letter-spacing: .15em; opacity: .6; }
-.lever { position: absolute; top: 10%; width: 46%; height: 52%; border-radius: 10px 10px 4px 4px; background: linear-gradient(90deg, #4a423c, #2a2522);
-  border: 2px solid #5f5751; transform-origin: bottom center; transition: transform .08s; }
-.lever::before { content: ''; position: absolute; top: 6px; left: 50%; width: 60%; height: 10px; margin-left: -30%; border-radius: 4px; background: #ff8a1e; opacity: .7; }
-.handbrake.on .lever { transform: translateY(18%) scaleY(.82); }
-.handbrake.on { border-color: rgba(160,210,255,.6); background: rgba(160,210,255,.12); }
-
 .danger { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse, transparent 50%, rgba(255,40,20,.6)); }
 .banner { position: absolute; left: 50%; top: 22%; transform: translate(-50%,-50%); font-family: 'Michroma', sans-serif; font-size: 18px; letter-spacing: .15em;
   pointer-events: none; text-align: center; text-shadow: 0 2px 8px #000; z-index: 3; }
@@ -116,25 +89,6 @@ header { position: absolute; top: 0; left: 0; right: 0; height: 40px; display: f
 .bar.honour i { background: linear-gradient(90deg, #2e6bd6, #5fb0ff); box-shadow: 0 0 6px #3f8cff; }
 .bar.ride i { background: linear-gradient(90deg, #2fb8e6, #5fd8ff); box-shadow: 0 0 8px #5fd8ff; }
 
-.abil { --hc: #ff8a1e; display: grid; grid-template-columns: 1fr auto 1fr; gap: 6px; width: 100%; align-items: center; padding: 0 4px; }
-.ab { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 4px; border-radius: 12px; min-width: 0;
-  font-family: 'Rajdhani', sans-serif; font-weight: 700; font-size: 10px; letter-spacing: .04em; color: #f6e7d0;
-  background: rgba(255,255,255,.07); border: 2px solid rgba(255,235,210,.14); opacity: .6; transition: transform .06s; }
-.ab i { font-style: normal; font-size: 18px; line-height: 1; }
-.ab span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ab.on { transform: scale(.94); }
-.abil.ready .ab { opacity: 1; border-color: var(--hc); box-shadow: 0 0 12px color-mix(in srgb, var(--hc) 60%, transparent); }
-.charge { --k: 0; width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
-  background: conic-gradient(var(--hc) calc(var(--k) * 1turn), rgba(255,255,255,.1) 0); }
-.charge b { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: #1b120c; font-size: 11px; }
-.abil.ready .charge { animation: glow .8s ease-in-out infinite alternate; }
-.abil.ready .charge b { color: var(--hc); }
-.abil.active .charge { box-shadow: 0 0 16px var(--hc); }
-@keyframes glow { to { box-shadow: 0 0 18px var(--hc); } }
-
-.thump { width: 100%; padding: 8px 6px; border-radius: 12px; font-size: 11px; letter-spacing: .1em; color: #d9f2ff;
-  background: linear-gradient(180deg, #2a5fbf, #163a80); box-shadow: inset 0 0 0 2px #5fa0ff, 0 0 16px rgba(63,140,255,.7); animation: thumpP .9s ease-in-out infinite; }
-@keyframes thumpP { 50% { box-shadow: inset 0 0 0 2px #9cc6ff, 0 0 28px rgba(63,140,255,1); } }
 .ridebar { width: 100%; padding: 0 6px; }
 .ridebar span { display: block; font-family: 'Michroma', sans-serif; font-size: 9px; letter-spacing: .14em; color: #5fd8ff; margin-bottom: 3px; text-align: center; }
 
@@ -168,4 +122,78 @@ header { position: absolute; top: 0; left: 0; right: 0; height: 40px; display: f
 .picker p i { font-style: normal; font-size: 15px; }
 .picker p b { display: block; font-size: 11px; letter-spacing: .06em; }
 .picker p small { display: block; font-size: 11px; opacity: .65; line-height: 1.15; }
-@media (max-height: 360px) { .picker p small { display: none; } .ab span { display: none; } }
+@media (max-height: 360px) { .picker p small { display: none; } }
+
+/* ---- dash: power charge readout (the buttons live on the thumb wheel) ---- */
+.powers { --hc: #ff8a1e; --k: 0; display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 10px; border-radius: 10px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--hc) 34%, transparent) calc(var(--k) * 100%), rgba(255,255,255,.06) 0);
+  font-size: 11px; letter-spacing: .12em; }
+.powers span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
+.powers b { font-family: 'Michroma', sans-serif; font-size: 11px; }
+.powers.ready { box-shadow: inset 0 0 0 2px var(--hc), 0 0 12px color-mix(in srgb, var(--hc) 60%, transparent); }
+.powers.ready b { color: var(--hc); }
+
+/* ---- thumb wheel (right side) ---- */
+.right { position: relative; }
+.cluster { --hc: #ff8a1e; position: absolute; inset: 0; }
+.act { --s: 70px; position: absolute; width: var(--s); height: var(--s); border-radius: 50%; padding: 0; display: grid; place-content: center; justify-items: center;
+  gap: 1px; font-family: 'Michroma', sans-serif; color: #f6e7d0; letter-spacing: .06em; touch-action: none;
+  background: radial-gradient(circle at 50% 30%, rgba(255,240,220,.16), rgba(255,240,220,0) 62%) padding-box, linear-gradient(180deg, #2b1d14, #150d09) padding-box,
+    linear-gradient(180deg, rgba(255,235,210,.38), rgba(255,235,210,.08)) border-box;
+  border: 2px solid transparent; box-shadow: 0 5px 0 rgba(0,0,0,.6), 0 8px 18px rgba(0,0,0,.45); transition: transform .05s, box-shadow .05s, opacity .2s; }
+.act i { font-style: normal; font-size: calc(var(--s) * .3); line-height: 1; }
+.act b { font-size: max(8px, calc(var(--s) * .12)); font-weight: 400; width: calc(var(--s) * .86); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.power b { white-space: normal; line-height: 1.05; font-size: max(7px, calc(var(--s) * .1)); max-height: 2.2em; }
+.slot[data-slot=thump] b { font-size: max(7px, calc(var(--s) * .1)); }
+.act.on { transform: translateY(3px) scale(.95); box-shadow: 0 2px 0 rgba(0,0,0,.6), 0 0 22px rgba(255,138,30,.65); }
+.big { background: radial-gradient(circle at 45% 32%, #ff8a5c, #c2300f 58%, #7a1606) padding-box, linear-gradient(180deg, #ffb07a, #4a1a0c) border-box;
+  border-width: 4px; box-shadow: 0 7px 0 #1a0b06, 0 0 0 8px rgba(255,90,40,.1), 0 10px 26px rgba(0,0,0,.5); }
+.big b { font-size: calc(var(--s) * .17); text-shadow: 0 2px 4px rgba(0,0,0,.5); }
+.big b { width: calc(var(--s) * .8); }
+.big small { font-family: 'Rajdhani', sans-serif; font-weight: 700; font-size: calc(var(--s) * .085); letter-spacing: .25em; opacity: .85; }
+.big.on { box-shadow: 0 2px 0 #1a0b06, 0 0 34px rgba(255,120,40,.95); }
+.big.gas { background: radial-gradient(circle at 45% 32%, #6d655e, #34302c 62%, #1d1a18) padding-box, linear-gradient(180deg, #a59c93, #2a2522) border-box; }
+.big.gas.on { box-shadow: 0 2px 0 #0d0a08, 0 0 26px rgba(255,180,92,.7); }
+.big.empty { filter: grayscale(.75) brightness(.7); }
+.slot[data-slot=brake].on { box-shadow: 0 2px 0 rgba(0,0,0,.6), 0 0 22px rgba(255,90,64,.8); }
+.slot[data-slot=drift].on { box-shadow: 0 2px 0 rgba(0,0,0,.6), 0 0 22px rgba(160,210,255,.85); }
+/* the two powers: the rim fills as the charge builds and glows when it's ready */
+.power { --k: 0; border-width: 4px; opacity: .72;
+  background: radial-gradient(circle at 50% 30%, rgba(255,240,220,.14), rgba(255,240,220,0) 62%) padding-box, linear-gradient(180deg, #2b1d14, #150d09) padding-box,
+    conic-gradient(var(--hc) calc(var(--k) * 1turn), rgba(255,255,255,.13) 0) border-box; }
+.cluster.ready .power { opacity: 1; animation: rdy .8s ease-in-out infinite alternate; }
+.cluster.ready .power i { filter: drop-shadow(0 0 6px var(--hc)); }
+.cluster.active .power { box-shadow: 0 5px 0 rgba(0,0,0,.6), 0 0 20px var(--hc); }
+.cluster.riding .power { opacity: .3; }
+@keyframes rdy { from { box-shadow: 0 5px 0 rgba(0,0,0,.6), 0 0 8px color-mix(in srgb, var(--hc) 50%, transparent); } to { box-shadow: 0 5px 0 rgba(0,0,0,.6), 0 0 26px var(--hc); } }
+/* the thumper: its rim is the honour bar; full honour and it pulses blue */
+.thump { --k: 0; border-width: 4px; opacity: .55; color: #bfe3ff;
+  background: linear-gradient(180deg, #16243c, #0b1220) padding-box, conic-gradient(#3f8cff calc(var(--k) * 1turn), rgba(255,255,255,.1) 0) border-box; }
+.thump.full { opacity: 1; color: #fff; background: radial-gradient(circle at 50% 30%, #4a8cff, #163a80 70%) padding-box, linear-gradient(180deg, #bfe0ff, #2a5fbf) border-box;
+  animation: thumpP .9s ease-in-out infinite; }
+@keyframes thumpP { 50% { box-shadow: 0 5px 0 rgba(0,0,0,.6), 0 0 30px rgba(63,140,255,1); } }
+/* the Maker Trial: GREEN = it's in range, every power button rides it (so does a tap on the dash) */
+.cluster.hook .power, .cluster.hook .thump { opacity: 1; color: #03250f;
+  background: radial-gradient(circle at 50% 30%, #d6ffe2, #3dff7a 65%) padding-box, linear-gradient(180deg, #fff, #12a849) border-box; animation: hookP .35s ease-in-out infinite alternate; }
+.cluster.hook .power i, .cluster.hook .thump i { filter: none; }
+@keyframes hookP { to { box-shadow: 0 5px 0 rgba(0,0,0,.6), 0 0 34px #3dff7a; transform: scale(1.05); } }
+.trial.go { background: radial-gradient(ellipse at 50% 60%, rgba(8,70,30,.94), rgba(3,22,10,.97)); }
+.trial.go b { color: #5dff8f; text-shadow: 0 0 16px rgba(40,255,110,.8); }
+.trial.go .tr-target { border-color: #4dff88; box-shadow: 0 0 26px #2dff70, inset 0 0 18px rgba(45,255,112,.6); background: rgba(45,255,112,.15); }
+.trial.go .tr-close { border-color: #b8ffcf; box-shadow: 0 0 12px rgba(80,255,140,.9); }
+.right.auto .big.gas { display: none; }
+
+.opt.install { border-color: rgba(255,180,92,.45); }
+.opt.install b { color: #ffb45c; }
+
+/* ---- button size panel (SIZE): sits over the wheel and dash so the thumb wheel stays in view while you drag ---- */
+.sizer { position: absolute; left: calc(12px + env(safe-area-inset-left)); top: 50px; z-index: 5; width: min(320px, 44vw); padding: 12px 14px;
+  display: grid; gap: 10px; border-radius: 16px; background: rgba(20,12,7,.94); border: 1px solid rgba(255,180,92,.4); box-shadow: 0 10px 30px rgba(0,0,0,.6); }
+.sz-title { font-family: 'Michroma', sans-serif; font-size: 12px; letter-spacing: .14em; color: #ffb45c; }
+.sizer label { display: grid; grid-template-columns: 1fr 44px; gap: 2px 8px; align-items: center; font-size: 11px; letter-spacing: .14em; }
+.sizer label span { grid-column: 1 / -1; opacity: .75; }
+.sizer input { width: 100%; accent-color: #ff8a1e; touch-action: pan-x; height: 28px; }
+.sizer em { font-style: normal; font-family: 'Michroma', sans-serif; font-size: 11px; text-align: right; }
+.sz-row { display: flex; gap: 8px; justify-content: flex-end; }
+.sz-row button { padding: 8px 14px; font-size: 10px; }
+.sz-reset { background: rgba(255,255,255,.1); color: #f6e7d0; }

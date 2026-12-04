@@ -117,11 +117,6 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #1a120c; c
 .steer { width: 88px; height: 88px; bottom: calc(24px + var(--safe-b)); font-size: 30px; }
 .steer[data-t=left] { left: calc(20px + var(--safe-l)); }
 .steer[data-t=right] { left: calc(126px + var(--safe-l)); }
-.tright { position: absolute; right: calc(20px + var(--safe-r)); bottom: calc(24px + var(--safe-b)); width: 210px; height: 200px; }
-.tright .tbtn { width: 92px; height: 92px; }
-.tright [data-t=boost] { right: 0; bottom: 0; background: rgba(255,138,30,.4); }
-.tright [data-t=drift] { right: 104px; bottom: 0; }
-.tright [data-t=brake] { right: 20px; bottom: 112px; width: 64px; height: 64px; font-size: 11px; }
 @media (pointer: coarse) { .bl { bottom: calc(130px + var(--safe-b)); } .br { bottom: calc(220px + var(--safe-b)); transform: scale(.7); transform-origin: right bottom; } }
 /* phone in landscape: the left column is taken by the steering buttons, so the meters sit bottom-centre */
 @media (pointer: coarse) and (max-height: 500px) {
@@ -431,10 +426,6 @@ button.small b { margin-left: 4px; color: var(--spice); }
   .steer[data-t=left] { left: calc(14px + var(--safe-l)); }
   .steer[data-t=right] { left: calc(98px + var(--safe-l)); }
   .tilt-toggle { width: 48px; height: 48px; bottom: calc(100px + var(--safe-b)); left: calc(14px + var(--safe-l)); }
-  .tright { right: calc(14px + var(--safe-r)); bottom: calc(14px + var(--safe-b)); width: 168px; height: 150px; }
-  .tright .tbtn { width: 76px; height: 76px; font-size: 13px; }
-  .tright [data-t=drift] { right: 88px; }
-  .tright [data-t=brake] { right: 14px; bottom: 90px; width: 54px; height: 54px; font-size: 10px; }
 }
 
 /* ---- hero ability dial (left side) ---- */
@@ -506,3 +497,83 @@ button.small b { margin-left: 4px; color: var(--spice); }
 .ab-long { font-style: normal; }
 .ab-thump { transform-origin: left center; } /* pulse away from the dial, not over its badge */
 .ability.thumper .ab-thump kbd { background: #3f8cff; color: #04122a; }
+
+/* ================= phone thumb wheel (playing on the phone's own screen) ================= */
+.twheel { position: absolute; inset: 0; pointer-events: none; }
+.twheel .tbtn { --s: 60px; display: grid; place-content: center; justify-items: center; gap: 1px; padding: 0; touch-action: none;
+  background: radial-gradient(circle at 50% 30%, rgba(255,240,220,.18), rgba(255,240,220,0) 64%), rgba(22,12,6,.5);
+  border: 2px solid rgba(255,225,190,.5); box-shadow: 0 3px 10px rgba(0,0,0,.35); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
+  transition: transform .05s, opacity .2s; }
+.twheel .tbtn i { font-style: normal; font-size: calc(var(--s) * .3); line-height: 1; }
+.twheel .tbtn b { font-family: var(--hud); font-weight: 400; font-size: max(7px, calc(var(--s) * .13)); letter-spacing: .05em; width: calc(var(--s) * .86);
+  text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.twheel .tbtn.on { transform: scale(.94); background: rgba(255,138,30,.55); }
+.twheel .tw-big { background: radial-gradient(circle at 45% 32%, rgba(255,150,90,.85), rgba(200,50,15,.75) 62%, rgba(110,25,8,.8)); border: 3px solid rgba(255,200,150,.75); }
+.twheel .tw-big b { font-family: var(--display); font-size: calc(var(--s) * .17); width: auto; }
+.twheel .tw-big.on { background: radial-gradient(circle at 45% 32%, #ffb07a, #e0501c 62%); box-shadow: 0 0 30px rgba(255,120,40,.9); }
+.twheel .tw-power b { white-space: normal; line-height: 1.05; font-size: max(7px, calc(var(--s) * .105)); max-height: 2.2em; }
+/* the powers: the rim is the charge dial */
+.twheel .tw-power { border: 3px solid transparent; opacity: .7;
+  background: radial-gradient(circle at 50% 30%, rgba(255,240,220,.16), rgba(255,240,220,0) 64%) padding-box, linear-gradient(rgba(22,12,6,.62), rgba(22,12,6,.62)) padding-box,
+    conic-gradient(var(--ab, #ff8a1e) calc(var(--k, 0) * 1turn), rgba(255,255,255,.18) 0) border-box; }
+.touch.ab-ready .tw-power { opacity: 1; box-shadow: 0 0 18px var(--ab, #ff8a1e); animation: twReady .8s ease-in-out infinite alternate; }
+.touch.ab-active .tw-power { box-shadow: 0 0 22px var(--ab, #ff8a1e); }
+.touch.ab-riding .tw-power { opacity: .25; }
+@keyframes twReady { to { box-shadow: 0 0 4px var(--ab, #ff8a1e); } }
+/* the thumper: its rim is the honour bar; full honour and it pulses blue */
+.twheel .tw-thump { border: 3px solid transparent; opacity: .55; color: #cfe8ff;
+  background: linear-gradient(rgba(10,22,44,.6), rgba(10,22,44,.6)) padding-box, conic-gradient(#3f8cff calc(var(--hk, 0) * 1turn), rgba(255,255,255,.14) 0) border-box; }
+.touch.ab-thumper .tw-thump { opacity: 1; color: #fff; background: radial-gradient(circle at 50% 30%, #4a8cff, #163a80 70%) padding-box, linear-gradient(#bfe0ff, #2a5fbf) border-box;
+  animation: twThump .9s ease-in-out infinite; }
+@keyframes twThump { 50% { box-shadow: 0 0 28px rgba(63,140,255,1); } }
+/* the Maker Trial: every power button is the hook (so is a tap anywhere) */
+.touch.hook .tw-power, .touch.hook .tw-thump { opacity: 1; color: #1d130c; background: radial-gradient(circle at 50% 30%, #fff2c4, #ffb43c 65%) padding-box, linear-gradient(#fff, #c27a10) border-box;
+  animation: twHook .35s ease-in-out infinite alternate; }
+@keyframes twHook { to { box-shadow: 0 0 30px #ffc44a; transform: scale(1.06); } }
+/* phones: the dial's own buttons move to the wheel, the dial stays as a readout */
+@media (pointer: coarse) { .ability .ab-btns { display: none; } }
+
+/* ---- installable app + full screen ---- */
+.app-btns { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; align-items: center; }
+.fs, .install { padding: 6px 14px; font-size: 11px; letter-spacing: .14em; opacity: .85; }
+.install { color: var(--spice); }
+.fsbtn { position: absolute; pointer-events: auto; right: calc(12px + var(--safe-r)); top: 240px; padding: 8px 12px; font-size: 16px;
+  background: rgba(20,10,4,.55); color: var(--sand); box-shadow: none; clip-path: none; border-radius: 6px; }
+body.fullscreen .fsbtn, body.standalone .fsbtn, body.standalone .fs, body.standalone .install { display: none; }
+@media (pointer: coarse) { .fsbtn { display: none; } } /* phones go full screen on their own at the first tap */
+
+/* ---- the Maker Trial: GREEN = in range, tap and you ride it ---- */
+.trial.go .tr-title { color: #5dff8f; text-shadow: 0 0 18px rgba(40,255,110,.8), 0 3px 0 #052a12; font-size: 44px; animation: goPulse .4s ease-in-out infinite alternate; }
+.trial.go .tr-target { border-color: #4dff88; box-shadow: 0 0 30px #2dff70, inset 0 0 22px rgba(45,255,112,.6); background: rgba(45,255,112,.14); }
+.trial.go .tr-close { border-color: #b8ffcf; box-shadow: 0 0 14px rgba(80,255,140,.9); }
+.trial.go .tr-key { color: #eafff0; font-size: 26px; }
+@keyframes goPulse { to { transform: skewX(-8deg) scale(1.08); } }
+/* a green glow round the screen edges while it's in range */
+.goedge { position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity .2s; box-shadow: inset 0 0 90px 30px rgba(40,255,110,.5); }
+#ui.trial-go .goedge { opacity: 1; animation: goEdge .45s ease-in-out infinite alternate; }
+@keyframes goEdge { to { box-shadow: inset 0 0 60px 14px rgba(40,255,110,.28); } }
+.touch.hook .tw-power, .touch.hook .tw-thump { color: #03250f; background: radial-gradient(circle at 50% 30%, #d6ffe2, #3dff7a 65%) padding-box, linear-gradient(#fff, #12a849) border-box; }
+@keyframes twHook { to { box-shadow: 0 0 30px #3dff7a; transform: scale(1.06); } }
+@media (max-width: 760px), (max-height: 500px) { .trial.go .tr-title { font-size: 28px; } }
+
+/* ---- button sizes (phones): steering pads follow the size too ---- */
+@media (pointer: coarse) {
+  .touch .steer { width: calc(74px * var(--ts, 1)); height: calc(74px * var(--ts, 1)); font-size: calc(24px * var(--ts, 1)); bottom: calc(14px + var(--safe-b)); }
+  .touch .steer[data-t=left] { left: calc(14px + var(--safe-l)); }
+  .touch .steer[data-t=right] { left: calc(14px + var(--safe-l) + 84px * var(--ts, 1)); }
+  .touch .tilt-toggle { width: calc(48px * var(--ts, 1)); height: calc(48px * var(--ts, 1)); bottom: calc(24px + var(--safe-b) + 74px * var(--ts, 1)); left: calc(14px + var(--safe-l)); }
+}
+@media (pointer: fine) { .btnsz { display: none; } }
+.btnsz { padding: 6px 14px; font-size: 11px; letter-spacing: .14em; opacity: .85; }
+#ui.sizing .menu, #ui.sizing .results { visibility: hidden; }
+.sizer { position: absolute; z-index: 60; pointer-events: auto; left: calc(16px + var(--safe-l)); top: calc(16px + var(--safe-t)); width: min(330px, 46vw);
+  padding: 14px 16px; display: grid; gap: 10px; background: rgba(22,12,6,.93); border: 1px solid rgba(255,190,120,.4); border-radius: 14px; box-shadow: 0 12px 30px rgba(0,0,0,.55); }
+.sizer.hidden { display: none; }
+.sz-title { font: 18px var(--display); letter-spacing: .06em; color: var(--spice); }
+.sizer label { display: grid; grid-template-columns: 1fr 48px; gap: 2px 8px; align-items: center; font: 11px var(--hud); letter-spacing: .14em; color: var(--sand); }
+.sizer label span { grid-column: 1 / -1; opacity: .8; }
+.sizer input { width: 100%; height: 28px; accent-color: #ff8a1e; touch-action: pan-x; }
+.sizer em { font: 12px var(--hud); font-style: normal; text-align: right; color: #fff; }
+.sz-row { display: flex; gap: 8px; justify-content: flex-end; }
+.sz-row button { padding: 7px 14px; font-size: 11px; }
+#ui.trial-on .tc .banner { visibility: hidden; }

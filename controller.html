@@ -8,7 +8,8 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="manifest" href="/controller.webmanifest" />
-  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-180.png" />
+  <meta name="apple-mobile-web-app-title" content="Dunes Pad" />
   <title>Dunesday Controller</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Michroma&family=Rajdhani:wght@500;600;700&display=swap" />
@@ -29,7 +30,9 @@
       <button class="opt" data-mode="stick"><b>DRAG WHEEL</b><small>turn it with your thumb</small></button>
     </div>
     <button id="connect">CONNECT</button>
+    <button class="opt install hidden" id="install"><b>⤓ INSTALL CONTROLLER APP</b><small>full screen, one tap from your home screen</small></button>
     <p class="ios-tip hidden" id="iosTip">For true fullscreen on iPhone: <b>Share</b> → <b>Add to Home Screen</b>, then open it from there.</p>
+    <p class="ios-tip hidden" id="installHelp"></p>
     <p class="err" id="err"></p>
   </section>
 
@@ -40,6 +43,7 @@
       <button class="mini" id="cal">CENTER</button>
       <button class="mini" id="inv">INVERT</button>
       <button class="mini" id="auto">AUTO GAS</button>
+      <button class="mini" id="size">SIZE</button>
       <span class="spacer"></span>
       <span class="who" id="who"></span>
       <button class="mini" id="reset">RESET</button>
@@ -79,13 +83,7 @@
           <canvas id="speedo" width="220" height="220"></canvas>
           <canvas id="map" width="220" height="220"></canvas>
         </div>
-        <!-- hero powers: attack / defend, charged during the race -->
-        <div class="abil" id="abil">
-          <button class="ab" id="atk" aria-label="Attack"><i>⚔</i><span id="atkN">ATTACK</span></button>
-          <div class="charge" id="charge"><b id="chargeV">0%</b></div>
-          <button class="ab" id="def" aria-label="Defend"><i>🛡</i><span id="defN">DEFEND</span></button>
-        </div>
-        <button class="thump hidden" id="thump">⬇ PLANT THUMPER</button>
+        <div class="powers" id="powers"><span id="powN">POWER</span><b id="chargeV">0%</b></div>
         <div class="ridebar hidden" id="ridebar"><span>RIDING SHAI-HULUD</span><div class="bar ride"><i id="ride"></i></div></div>
         <div class="dash-bottom">
           <div class="g"><span>SPICE</span><div class="bar spice"><i id="spice"></i></div></div>
@@ -112,14 +110,21 @@
         </div>
       </div>
 
-      <!-- pedals & levers -->
-      <div class="right">
-        <div class="nos" data-k="boost"><div class="nos-cap">NOS</div></div>
-        <div class="handbrake" data-k="drift"><div class="lever"></div><span>DRIFT</span></div>
-        <div class="pedal brake" data-k="brake"><span>BRAKE</span></div>
-        <div class="pedal gas" data-k="gas"><span>GAS</span></div>
+      <!-- thumb wheel: one big button under the thumb, everything else on an arc it can roll to without looking -->
+      <div class="right" id="right">
+        <div class="cluster" id="cluster">
+          <button class="act big" id="big" data-k="boost"><b id="bigN">NOS</b><small id="bigS">BOOST</small></button>
+          <button class="act slot" data-slot="brake" data-k="brake"><i>■</i><b>BRAKE</b></button>
+          <button class="act slot hidden" data-slot="nos" id="nosSlot" data-k="boost"><i>»</i><b>NOS</b></button>
+          <button class="act slot" data-slot="drift" data-k="drift"><i>↯</i><b>DRIFT</b></button>
+          <button class="act slot power" data-slot="atk" id="atk" aria-label="Attack"><i>⚔</i><b id="atkN">ATTACK</b></button>
+          <button class="act slot power" data-slot="def" id="def" aria-label="Defend"><i>🛡</i><b id="defN">DEFEND</b></button>
+          <button class="act slot thump" data-slot="thump" id="thump" aria-label="Plant the thumper"><i>⬇</i><b>THUMPER</b></button>
+        </div>
       </div>
     </div>
+    <!-- button sizes: the wheel on the right resizes live while you drag -->
+    <div class="sizer hidden" id="sizer"></div>
     <div class="danger" id="danger"></div>
     <div class="banner" id="banner"></div>
   </section>

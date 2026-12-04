@@ -13,7 +13,8 @@ export type Surface = 'sand' | 'track' | 'rock';
 
 /** Rock style painted by the terrain shader: 1 paved stone, 2 bedrock, 3 canyon sandstone. */
 export interface RockZone { x: number; z: number; r: number; style: number }
-export interface Collider { x: number; z: number; r: number }
+/** A solid circle cars bounce off. `off` while smashed by a ridden worm (rubble you can drive through). */
+export interface Collider { x: number; z: number; r: number; off?: boolean }
 
 export function mulberry32(seed: number) {
   return () => {
@@ -601,6 +602,7 @@ export class World {
     geo.setIndex(idx);
     geo.computeVertexNormals();
     const mesh = new THREE.Mesh(geo, this.material);
+    mesh.userData.noChunk = true; // one ring round the horizon: always in view anyway
     mesh.receiveShadow = true;
     return mesh;
   }

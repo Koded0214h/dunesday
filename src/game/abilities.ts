@@ -86,11 +86,20 @@ interface Hazard { id: string; kind: 'mine' | 'smoke'; owner: Car; pos: THREE.Ve
 interface Flash { obj: THREE.Object3D; life: number; max: number; grow?: number; onTick?: (k: number) => void }
 
 const PROJ: Record<ProjKind, { speed: number; turn: number; life: number; hit: Omit<Hit, 'dir'>; bounces: number }> = {
-  missile: { speed: 80, turn: 6, life: 3.2, bounces: 0, hit: { dmg: 26, knock: 9, stun: 0, name: 'MICRO-MISSILE' } },
-  shield: { speed: 72, turn: 8, life: 3.6, bounces: 1, hit: { dmg: 38, knock: 13, stun: 0, name: 'SHIELD THROW' } },
-  darkshield: { speed: 70, turn: 7, life: 3.4, bounces: 0, hit: { dmg: 52, knock: 15, stun: 0.6, name: 'SHIELD STRIKE' } },
-  arrow: { speed: 125, turn: 9, life: 3, bounces: 0, hit: { dmg: 50, knock: 14, stun: 0, name: 'EXPLOSIVE ARROW' } },
-  sting: { speed: 105, turn: 10, life: 2.6, bounces: 0, hit: { dmg: 16, knock: 0, stun: 2.2, slow: 2, name: 'VIPER STING' } },
+  missile: { speed: 100, turn: 6, life: 3.2, bounces: 0, hit: { dmg: 26, knock: 9, stun: 0, name: 'MICRO-MISSILE' } },
+  shield: { speed: 92, turn: 8, life: 3.6, bounces: 1, hit: { dmg: 38, knock: 13, stun: 0, name: 'SHIELD THROW' } },
+  darkshield: { speed: 90, turn: 7, life: 3.4, bounces: 0, hit: { dmg: 52, knock: 15, stun: 0.6, name: 'SHIELD STRIKE' } },
+  arrow: { speed: 150, turn: 9, life: 3, bounces: 0, hit: { dmg: 50, knock: 14, stun: 0, name: 'EXPLOSIVE ARROW' } },
+  sting: { speed: 125, turn: 10, life: 2.6, bounces: 0, hit: { dmg: 16, knock: 0, stun: 2.2, slow: 2, name: 'VIPER STING' } },
+};
+/**
+ * How far each power reaches (metres down the road for the ones that fly ahead). Long: a locked
+ * shot follows the road round the bends to a rival well out of sight, then homes in.
+ */
+export const REACH = {
+  missiles: 450, throw: 420, arrow: 650, sting: 420, mimic: 450, // down the road
+  thunder: 240, clap: 46, slam: 24, flare: 170, ricochet: 140, blink: 34,
+  homing: 75, // closer than this (straight line), a shot flies straight at its target
 };
 
 const C = (r: number, g: number, b: number) => new THREE.Color(r, g, b);
@@ -158,7 +167,7 @@ export class Abilities {
     let heroId = car.hero.id;
     if (mode === 'atk' && heroId === 'maskmaster') {
       // MIMIC: borrow the attack of the racer ahead (or a random one)
-      const ahead = this.pickAhead(car, 160, 1)[0];
+      const ahead = this.pickAhead(car, REACH.mimic, 1)[0];
       heroId = ahead && ahead.hero.id !== 'maskmaster' ? ahead.hero.id : HEROES[Math.floor(Math.random() * 12)].id;
       if (heroId === 'maskmaster') heroId = 'maverick';
       ev.h = heroId;
@@ -174,12 +183,13 @@ export class Abilities {
     const t = this.h.world.track;
     const back = (d: number, lat = 0) => { const p = t.pointAt(car.idx - Math.round(d / 2), lat); return [p.x, p.z] as [number, number]; };
     if (mode === 'atk') {
-      if (heroId === 'maverick') ev.tg = this.pickAhead(car, 130, 3).map((c) => c.id);
-      else if (heroId === 'valor' || heroId === 'agent' || heroId === 'hawkshot' || heroId === 'viper') ev.tg = this.pickAhead(car, heroId === 'hawkshot' ? 180 : 120, 1).map((c) => c.id);
-      else if (heroId === 'thorvald') ev.tg = this.pickNear(car, 95, 3).map((c) => c.id);
-      else if (heroId === 'wolf') ev.tg = this.pickNear(car, 13, 1).map((c) => c.id);
+      if (heroId === 'maverick') ev.tg = this.pickAhead(car, REACH.missiles, 3).map((c) => c.id);
+      else if (heroId === 'valor' || heroId === 'agent' || heroId === 'hawkshot' || heroId === 'viper')
+        ev.tg = this.pickAhead(car, heroId === 'hawkshot' ? REACH.arrow : heroId === 'viper' ? REACH.sting : REACH.throw, 1).map((c) => c.id);
+      else if (heroId === 'thorvald') ev.tg = this.pickNear(car, REACH.thunder, 3).map((c) => c.id);
+      else if (heroId === 'wolf') ev.tg = this.pickNear(car, REACH.slam, 1).map((c) => c.id);
       else if (heroId === 'littleviper') ev.pts = [back(6, -3), back(9, 0), back(6, 3)];
-      else if (heroId === 'glitch') { const p = t.pointAt(car.idx + 23, 0); ev.pts = [[p.x, p.z]]; }
+      else if (heroId === 'glitch') { const p = t.pointAt(car.idx + REACH.blink, 0); ev.pts = [[p.x, p.z]]; }
     } else if (heroId === 'hawkshot') ev.pts = [back(8)];
   }
 
@@ -192,8 +202,9 @@ export class Abilities {
     const at = new THREE.Vector3(ev.x, this.ground(ev.x, ev.z), ev.z);
     const fwd = new THREE.Vector3(Math.sin(ev.yaw), 0, Math.cos(ev.yaw));
     const targets = (ev.tg ?? []).map((id) => this.h.byId(id)).filter((c): c is Car => !!c);
-    if (ev.h) this.h.feedback(car, `MIMIC: ${ABILITIES[heroId].atk.name}`, 'good');
-    else this.h.feedback(car, ABILITIES[heroId][ev.m].name, 'good');
+    const lock = ev.m === 'atk' && targets.length ? ` → ${targets[0].style.name.toUpperCase()}` : '';
+    if (ev.h) this.h.feedback(car, `MIMIC: ${ABILITIES[heroId].atk.name}${lock}`, 'good');
+    else this.h.feedback(car, ABILITIES[heroId][ev.m].name + lock, 'good');
 
     if (ev.m === 'def') {
       switch (heroId) {
@@ -232,11 +243,11 @@ export class Abilities {
         this.h.sound('zap', at);
         break;
       case 'bulk': {
-        this.ring(at, 28, new THREE.Color(1.2, 2.6, 0.6));
+        this.ring(at, REACH.clap, new THREE.Color(1.2, 2.6, 0.6));
         for (const c of this.h.cars()) {
           if (!c.local || c === car) continue;
           const d = c.pos.clone().sub(at).setY(0);
-          if (d.length() > 28) continue;
+          if (d.length() > REACH.clap) continue;
           this.strike(c, car, { dmg: 34, knock: 17, stun: 0, name: 'THUNDERCLAP', dir: d.normalize() });
         }
         this.h.sound('boom', at);
@@ -248,7 +259,7 @@ export class Abilities {
           if (!c.local || c === car) continue;
           const d = c.pos.clone().sub(at).setY(0);
           const L = d.length();
-          if (L > 80 || L < 0.1 || d.normalize().dot(fwd) < Math.cos(0.6)) continue;
+          if (L > REACH.flare || L < 0.1 || d.normalize().dot(fwd) < Math.cos(0.75)) continue;
           this.strike(c, car, { dmg: 22, knock: 0, stun: 1.4, blind: 0.9, name: 'SOLAR FLARE', dir: d });
         }
         this.h.sound('boom', at);
@@ -355,8 +366,13 @@ export class Abilities {
       const tgt = p.target && p.target.koT <= 0 ? p.target : null;
       const dir = p.vel.clone().normalize();
       if (tgt) {
-        const want = tgt.pos.clone().add(new THREE.Vector3(0, 1.1, 0)).sub(p.pos).normalize();
-        dir.lerp(want, 1 - Math.exp(-p.turn * dt)).normalize();
+        const aim = this.aimPoint(p, tgt);
+        const close = aim.distanceTo(p.pos);
+        const want = aim.sub(p.pos).normalize();
+        // the last few metres: snap round onto it instead of circling past at 100+ m/s
+        const turn = close < 30 ? p.turn * 3.5 : p.turn;
+        dir.lerp(want, 1 - Math.exp(-turn * dt)).normalize();
+        if (close < 40) p.life = Math.max(p.life, 0.5); // never fizzle out right next to it
       }
       p.vel.copy(dir).multiplyScalar(p.speed);
       p.pos.addScaledVector(p.vel, dt);
@@ -373,11 +389,12 @@ export class Abilities {
       for (const c of this.h.cars()) {
         if (!c.local || c === p.owner || c.koT > 0) continue;
         const dx = c.pos.x - p.pos.x, dy = c.pos.y + 1 - p.pos.y, dz = c.pos.z - p.pos.z;
-        if (dx * dx + dy * dy + dz * dz > 3.4 * 3.4) continue;
+        const hr = c === p.target ? 4.2 : 3.4; // a locked shot is a little more forgiving on its own target
+        if (dx * dx + dy * dy + dz * dz > hr * hr) continue;
         const hit: Hit = { ...p.hit, dir: new THREE.Vector3(p.vel.x, 0, p.vel.z).normalize() };
         const r = this.h.hit(c, p.owner, hit, true);
         let next: Car | null = null;
-        if (r === 'hit' && p.bounces > 0) next = this.pickNear(c, 60, 1, [p.owner, c])[0] ?? null;
+        if (r === 'hit' && p.bounces > 0) next = this.pickNear(c, REACH.ricochet, 1, [p.owner, c])[0] ?? null;
         this.h.send({ t: 'abfx', p: p.id, r, nt: next?.id ?? null });
         this.resolve(p, r, next);
         break;
@@ -395,13 +412,13 @@ export class Abilities {
       p.owner = p.target ?? p.owner;
       p.target = back;
       p.vel.multiplyScalar(-1);
-      p.life = Math.max(p.life, 2);
+      if (p.target) p.life = Math.max(p.life, this.flightTime(p.pos, p.target, p.speed));
       return;
     }
     if (r === 'hit' && next && p.bounces > 0) {
       p.bounces--;
       p.target = next;
-      p.life = Math.max(p.life, 2);
+      p.life = Math.max(p.life, this.flightTime(p.pos, next, p.speed));
       return;
     }
     this.removeProj(p);
@@ -516,7 +533,41 @@ export class Abilities {
     mesh.position.copy(pos);
     this.h.scene.add(mesh);
     const trail = kind === 'missile' ? FIRE : kind === 'arrow' ? C(1.8, 0.8, 3) : kind === 'sting' ? RED : kind === 'darkshield' ? C(1.4, 1.5, 1.8) : C(2.6, 2.6, 3);
-    this.projs.push({ id: `${ev.id}#${ev.n}#${k}`, kind, owner, target, pos, vel: dir.multiplyScalar(spec.speed), speed: spec.speed, turn: spec.turn, life: spec.life, hit: spec.hit, bounces: spec.bounces, mesh, trail });
+    const life = target ? Math.max(spec.life, this.flightTime(pos, target, spec.speed)) : spec.life;
+    this.projs.push({ id: `${ev.id}#${ev.n}#${k}`, kind, owner, target, pos, vel: dir.multiplyScalar(spec.speed), speed: spec.speed, turn: spec.turn, life, hit: spec.hit, bounces: spec.bounces, mesh, trail });
+  }
+
+  /** Long enough to get there the long way round (along the road), with a margin; never forever. */
+  private flightTime(from: THREE.Vector3, target: Car, speed: number) {
+    const t = this.h.world.track;
+    const n = t.nearest(from.x, from.z, 60);
+    const straight = Math.hypot(target.pos.x - from.x, target.pos.z - from.z);
+    const road = n.i >= 0 ? this.roadGap(n.i, target.idx) : straight;
+    return Math.min(10, Math.max(straight, road) / speed + 1.8);
+  }
+
+  /** Metres along the road between two samples, whichever way round is shorter. */
+  private roadGap(i: number, j: number) {
+    const t = this.h.world.track;
+    const d = (j - i + t.N) % t.N;
+    return Math.min(d, t.N - d) * (t.length / t.N);
+  }
+
+  /**
+   * Where a homing shot steers: straight at a target that's close, otherwise down the road toward it
+   * (round the bends, over the jumps), so it can reach a rival who's well out of sight.
+   */
+  private aimPoint(p: Proj, tgt: Car) {
+    const aim = tgt.pos.clone().add(new THREE.Vector3(0, 1.1, 0));
+    if (aim.distanceToSquared(p.pos) < REACH.homing * REACH.homing) return aim;
+    const t = this.h.world.track;
+    const n = t.nearest(p.pos.x, p.pos.z, 45);
+    if (n.i < 0) return aim; // off the road: cut straight across
+    const fwd = (tgt.idx - n.i + t.N) % t.N;
+    const step = fwd < t.N / 2 ? 9 : -9; // the short way round
+    const q = t.pointAt(n.i + step, n.lateral * 0.6);
+    q.y = Math.max(q.y, this.ground(q.x, q.z)) + 1.8;
+    return q;
   }
 
   private projMesh(kind: ProjKind): THREE.Object3D {
@@ -628,14 +679,24 @@ export class Abilities {
 
   private alive(c: Car) { return c.koT <= 0 && c.ride <= 0 && c.ab.phase <= 0 && !c.finished; }
 
-  /** Nearest cars in front of `car` (within ±70°), closest first. */
+  /**
+   * The nearest rivals ahead of `car`: down the road within `range` metres (in sight or not), plus
+   * anyone close and in front of the bonnet. Closest first.
+   */
   pickAhead(car: Car, range: number, n: number) {
+    const t = this.h.world.track;
+    const ds = t.length / t.N;
     const f = car.forward;
     return this.h.cars()
       .filter((c) => c !== car && this.alive(c))
-      .map((c) => ({ c, d: c.pos.clone().sub(car.pos).setY(0) }))
-      .filter(({ d }) => d.length() < range && d.length() > 1 && d.clone().normalize().dot(f) > 0.34)
-      .sort((a, b) => a.d.length() - b.d.length())
+      .map((c) => {
+        const dx = c.pos.x - car.pos.x, dz = c.pos.z - car.pos.z, d = Math.hypot(dx, dz);
+        const along = ((c.idx - car.idx + t.N) % t.N) * ds;
+        const seen = d > 1 && d < 70 && (dx * f.x + dz * f.z) / d > 0.34;
+        return { c, key: seen ? Math.min(d, along) : along, ok: seen || (along > 2 && along < range) };
+      })
+      .filter((x) => x.ok)
+      .sort((a, b) => a.key - b.key)
       .slice(0, n).map(({ c }) => c);
   }
 
@@ -658,7 +719,8 @@ export class Abilities {
     if (held < 0.6) return null; // a moment's hesitation
     if (hunted || this.incoming(car) || car.armor < 40) return 'def';
     const id = car.hero.id;
-    const range = id === 'wolf' ? 12 : id === 'bulk' ? 24 : id === 'guardsman' ? 30 : id === 'littleviper' ? 0 : id === 'glitch' ? 0 : id === 'sentinel' ? 70 : id === 'thorvald' ? 90 : 120;
+    const range = id === 'wolf' ? REACH.slam - 2 : id === 'bulk' ? REACH.clap - 6 : id === 'guardsman' ? 30 : id === 'littleviper' ? 0 : id === 'glitch' ? 0
+      : id === 'sentinel' ? REACH.flare - 30 : id === 'thorvald' ? REACH.thunder - 40 : 300;
     if (range === 0) return Math.random() < dt * 0.5 ? 'atk' : null; // mines / blink: whenever
     const near = id === 'thorvald' || id === 'bulk' || id === 'wolf' ? this.pickNear(car, range, 1) : this.pickAhead(car, range, 1);
     if (near.length && Math.random() < dt * 2.5) return 'atk';

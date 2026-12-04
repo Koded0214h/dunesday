@@ -4,7 +4,11 @@ import { World, SECTIONS, CHASM, type Collider, mulberry32 } from './world';
 import { Car, MAX_SPICE, MAX_WATER, SPICE_REGEN, SPICE_REGEN_DELAY, MAX_ARMOR, KO_TIME, SHIELD_TIME, RIDE_TIME, emptyInput, type CarInput } from './car';
 import { Abilities, ABILITIES, abilityIcon, START_CHARGE, type AbMode, type AbilityEvent, type Hit, type HitResult } from './abilities';
 import { RideWorms, waterCacheMesh } from './ride';
-import { MakerTrials, HONOUR_MAX, CALL_TIME, RING_TIME, HOOK_WINDOW } from './trial';
+import { Wrecker, type WormHead } from './wreck';
+import type { Smashable } from './props';
+import { chunkStatic } from './chunk';
+import { enterFullscreen } from '../pwa';
+import { MakerTrials, HONOUR_MAX, CALL_TIME, RING_TIME, GREEN_TIME, GREEN_DIST, AUTO_RIDE } from './trial';
 import { Worm, type WormEvent } from './worm';
 import { Particles, TireTracks } from './fx';
 import { Hud, type Standing, type Viewport, type LobbyPlayer } from './hud';
@@ -109,7 +113,7 @@ export class Game {
   /** The Water of Life: two per lap, hidden in the spice. Drink it and you ride a sandworm. */
   private waterCaches: { mesh: THREE.Object3D; pos: THREE.Vector3; respawn: number }[] = [];
   private trials!: MakerTrials;
-  private trialState = new Map<Car, { t: number; judged: boolean; result?: 'ok' | 'bad'; why?: 'ko' | 'fled' | 'miss' | 'late'; resultT: number }>();
+  private trialState = new Map<Car, { t: number; judged: boolean; result?: 'ok'; go: boolean; held: '' | 'rock' | 'ko'; auto?: boolean; resultT: number }>();
   private gauntlet = new Map<Car, { sec: number; clean: boolean }>();
   private chasmScore = new Map<Car, number>(); // last lap the chasm was cleared
   private padCool = new Map<Car, number>();
@@ -134,6 +138,8 @@ export class Game {
   private dune!: DuneWorld;
   private abilities!: Abilities;
   private rides!: RideWorms;
+  private wrecker!: Wrecker;
+  private readonly heads: WormHead[] = [];
   private rideMusic: (() => void) | null = null;
   private lastKeySel = -9;
   private shot: Shot | null = null;
@@ -192,8 +198,13 @@ export class Game {
     this.worm.onHit = (c) => this.wormHit(c);
     this.worm.onBreach = (p) => this.wormBreach(p, false);
     this.colossus.onBreach = (p) => this.wormBreach(p, true);
-    this.dune = buildDune(this.scene, this.world, this.fx, this.colossus, this.colliders);
+    const smash: Smashable[] = [...this.decor.smashables];
+    this.dune = buildDune(this.scene, this.world, this.fx, this.colossus, this.colliders, smash);
     this.rides = new RideWorms(this.scene, this.world, this.fx);
+    this.wrecker = new Wrecker(this.scene, this.world, this.fx);
+    for (const m of smash) this.wrecker.add(m.c, m.show, m.tint);
+    this.wrecker.adopt(this.colliders);
+    this.wrecker.onSmash = (b, h) => this.onSmash(b.c.x, b.c.z, b.size, this.rideHeadCar[h]);
     this.trials = new MakerTrials(this.scene, this.world, this.fx);
     this.trials.onThump = (car) => { if (this.lpOf(car)) { this.sfx.thump(); this.haptic(car, 25, 0.25); } };
     this.abilities = new Abilities({
@@ -258,6 +269,9 @@ export class Game {
     });
     addEventListener('keydown', () => this.unlockAudio(), { once: true });
 
+    // the terrain and the merged rock scenery as tiles, so what's off screen (or outside the shadow) is skipped
+    chunkStatic(this.scene, { cell: 120, minTris: 12000, minRadius: 100 });
+
     this.autoTier = detectTier(r);
     this.setGfx(this.gfxPref, false);
     this.hud.gfxButton.addEventListener('click', () => {
@@ -281,13 +295,29 @@ export class Game {
     this.applyTier(pref === 'auto' ? this.autoTier : pref);
   }
 
+  /** Render resolution range for this tier on this device. */
+  private ratioRange(tier: Tier): [number, number] {
+    const spec = TIERS[tier];
+    return this.isTouch ? spec.touchRatio : [spec.maxRatio, spec.minRatio];
+  }
+
   private applyTier(tier: Tier) {
     const spec = TIERS[tier];
     this.tier = tier;
     this.dune?.setLowDetail(tier === 'low');
-    this.ratio = spec.maxRatio;
+    this.decor.setDetail(tier === 'high');
+    // phones: a lighter terrain shader (ripples and lumps only close up)
+    const tm = this.world.material;
+    const lowq = tier === 'low';
+    if (!!tm.defines?.LOWQ !== lowq) {
+      tm.defines = { ...(tm.defines ?? {}) };
+      if (lowq) tm.defines.LOWQ = ''; else delete tm.defines.LOWQ;
+      tm.needsUpdate = true;
+    }
+    this.ratio = this.ratioRange(tier)[0];
     this.env.setShadows(spec.shadow, spec.shadowExt, spec.shadowRadius);
     this.fx.density = spec.particles;
+    if (this.wrecker) this.wrecker.density = spec.particles;
     const want = spec.post;
     const have = this.post?.opts;
     if (!want) { this.post?.dispose(); this.post = null; }
@@ -311,12 +341,12 @@ export class Game {
     const fps = this.fpsN / this.fpsT;
     this.fpsT = 0;
     this.fpsN = 0;
-    const spec = TIERS[this.tier];
-    if (fps < 45 && this.ratio > spec.minRatio + 0.01) {
-      this.ratio = Math.max(spec.minRatio, this.ratio - (fps < 30 ? 0.2 : 0.1));
+    const [maxRatio, minRatio] = this.ratioRange(this.tier);
+    if (fps < 45 && this.ratio > minRatio + 0.01) {
+      this.ratio = Math.max(minRatio, this.ratio - (fps < 30 ? 0.2 : 0.1));
       this.resize();
-    } else if (fps > 57 && this.ratio < spec.maxRatio - 0.01) {
-      this.ratio = Math.min(spec.maxRatio, this.ratio + 0.05);
+    } else if (fps > 57 && this.ratio < maxRatio - 0.01) {
+      this.ratio = Math.min(maxRatio, this.ratio + 0.05);
       this.resize();
     } else if (fps < 30 && this.tier !== 'low') {
       if (++this.slowWindows >= 2) { this.autoTier = lowerTier(this.tier); this.applyTier(this.autoTier); }
@@ -403,6 +433,7 @@ export class Game {
     pedestal.add(ring);
     root.add(pedestal);
     const light = new THREE.SpotLight('#ffd9a8', 0, 40, 0.5, 0.6, 1);
+    light.visible = false;
     light.position.set(6, 14, 8);
     light.target.position.set(0, 1, 0);
     root.add(light, light.target);
@@ -474,6 +505,7 @@ export class Game {
     this.hud.showTouch(false);
     this.hud.showSelect(true);
     this.showroom.light.intensity = 45;
+    this.showroom.light.visible = true;
     this.select(this.selIndex, true);
     this.locals[0]?.cam.snap();
   }
@@ -485,6 +517,7 @@ export class Game {
     if (!keep) this.selIndex = this.selPrev;
     this.hud.showSelect(false);
     this.showroom.light.intensity = 0;
+    this.showroom.light.visible = false; // a hidden light costs nothing; an unlit one still does on every pixel
     for (const f of this.showroom.figures) f.root.visible = false;
     for (const c of this.showCars.values()) c.model.root.visible = false;
     if (keep) {
@@ -857,6 +890,7 @@ export class Game {
     for (const c of this.cars) c.ab.charge = START_CHARGE;
     this.abilities.clear();
     this.rides.clear();
+    this.wrecker.reset();
     this.rideMusic?.();
     this.rideMusic = null;
     this.padCool.clear();
@@ -946,13 +980,7 @@ export class Game {
 
   /** On phones playing directly, go fullscreen + landscape when the race starts (needs a tap). */
   mobileFullscreen() {
-    if (!this.isTouch) return;
-    const el = document.documentElement;
-    if (el.requestFullscreen && !document.fullscreenElement) {
-      el.requestFullscreen({ navigationUI: 'hide' })
-        .then(() => (screen.orientation as unknown as { lock: (o: string) => Promise<void> }).lock('landscape'))
-        .catch(() => { /* not allowed / unsupported (iPhone) */ });
-    }
+    if (this.isTouch) void enterFullscreen(true);
   }
 
   backToLobby() {
@@ -1107,9 +1135,10 @@ export class Game {
         car.ride -= dt;
         car.water = MAX_WATER;
         car.wormImmune = Math.max(car.wormImmune, 1);
+        if (car.ride <= 0 && this.badDismount(car)) car.ride = 0.05; // never drop the rider into the chasm
         if (car.ride <= 0) this.endRide(car);
       }
-      if (racing) {
+      if (racing && car.ride <= 0) {
         this.chasmCheck(car);
         if (car.human) { this.honourTick(car, dt); this.trialTick(car, dt); }
       }
@@ -1128,6 +1157,7 @@ export class Game {
     for (const car of this.cars) if (!car.local) { car.applyNet(dt, this.world); if (car.ride > 0) car.ride = Math.max(0, car.ride - dt); }
     this.collide();
     if (racing) this.eatCheck();
+    this.wreckTick(dt);
     this.pads(dt);
     this.geysers();
     this.worm.update(dt, this.cars.filter((c) => c.local));
@@ -1218,7 +1248,8 @@ export class Game {
 
   private resources(car: Car, dt: number, racing: boolean) {
     const sp = car.speed / 38;
-    if (car.surface === 'rock') car.heat -= 32 * dt;
+    if (car.ride > 0) car.heat -= 40 * dt; // you ARE the worm: nothing else is coming for you
+    else if (car.surface === 'rock') car.heat -= 32 * dt;
     else {
       car.heat += (car.surface === 'sand' ? 11 : 3.4) * sp * dt;
       if (car.boosting) car.heat += 7 * dt;
@@ -1279,6 +1310,7 @@ export class Game {
     // steer around rocks/harvesters in the way
     const ahead = t.pointAt(car.idx + look, lane);
     for (const c of this.colliders) {
+      if (c.off) continue;
       const dx = c.x - ahead.x, dz = c.z - ahead.z;
       if (dx * dx + dz * dz < (c.r + 4) ** 2) {
         const n = t.nearest(c.x, c.z, 60);
@@ -1406,16 +1438,24 @@ export class Game {
     }
   }
 
-  /** Per step for a real player: start the trial at full honour, then watch for fleeing, knockouts, lateness. */
+  /**
+   * Per step during a player's trial. It can't be failed: on rock or knocked out the worm just waits;
+   * inside GREEN_DIST any tap rides it; and if it arrives untouched you're carried onto it anyway.
+   */
   private trialTick(car: Car, dt: number) {
     const st = this.trialState.get(car);
     if (!st) return; // the player plants the thumper when they choose (plantThumper)
-    st.t += dt;
     if (st.judged) { st.resultT += dt; if (st.resultT > 1.6) this.trialState.delete(car); return; }
     car.wormImmune = Math.max(car.wormImmune, 0.5); // the hunting worm leaves you to the Maker
-    if (car.koT > 0) this.failTrial(car, 'ko');
-    else if (car.surface === 'rock' && st.t < CALL_TIME - 0.4) this.failTrial(car, 'fled');
-    else if (st.t > CALL_TIME + HOOK_WINDOW) this.failTrial(car, 'late');
+    st.held = car.koT > 0 ? 'ko' : car.surface === 'rock' && !st.go ? 'rock' : '';
+    this.trials.hold(car, !!st.held);
+    if (!st.held) st.t += dt;
+    if (!st.go && st.t >= GREEN_TIME) {
+      st.go = true;
+      const lp = this.lpOf(car);
+      if (lp) { this.sfx.count(true); this.haptic(car, [60, 40, 60, 40, 160], 1); lp.cam.shake = Math.max(lp.cam.shake, 0.3); }
+    }
+    if (st.go && st.t >= CALL_TIME + AUTO_RIDE && car.koT <= 0) { st.auto = true; this.passTrial(car); }
   }
 
   /** T / d-pad left-right / the THUMPER button: call the Maker when you're ready (full honour, open sand). */
@@ -1432,7 +1472,7 @@ export class Game {
   }
 
   private beginTrial(car: Car) {
-    this.trialState.set(car, { t: 0, judged: false, resultT: 0 });
+    this.trialState.set(car, { t: 0, judged: false, go: false, held: '', resultT: 0 });
     this.trials.begin(car);
     this.netSend({ t: 'trial', id: car.id, st: 'begin' });
     if (this.worm.target === car && this.isLeader) { this.worm.apply({ e: 'giveup' }, () => undefined); this.netSend({ t: 'worm', ev: { e: 'giveup' } }); }
@@ -1444,8 +1484,8 @@ export class Game {
   private hookAttempt(car: Car) {
     const st = this.trialState.get(car);
     if (!st) return false;
-    if (st.judged || st.t < CALL_TIME - RING_TIME) return true; // too soon: ignored, never a miss
-    this.passTrial(car); // one tap anywhere once it rears up is a hook
+    if (st.judged || !st.go || car.koT > 0) return true; // not green yet: ignored, never a miss
+    this.passTrial(car); // green: one tap anywhere and you're on
     return true;
   }
 
@@ -1459,39 +1499,20 @@ export class Game {
     this.startRide(car);
   }
 
-  private failTrial(car: Car, why: 'ko' | 'fled' | 'miss' | 'late') {
-    const st = this.trialState.get(car)!;
-    st.judged = true; st.result = 'bad'; st.resultT = 0; st.why = why;
-    this.trials.end(car, false);
-    this.netSend({ t: 'trial', id: car.id, st: 'end', ok: false });
-    car.honour = why === 'fled' ? 50 : why === 'ko' ? 30 : 15;
-    const lp = this.lpOf(car);
-    if (why === 'miss' || why === 'late') {
-      // the Maker rises where you were, and you weren't holding on
-      for (let k = 0; k < 70; k++) {
-        const a = Math.random() * Math.PI * 2, v = 5 + Math.random() * 14;
-        this.fx.emit(car.pos.x + Math.cos(a) * 4, car.pos.y, car.pos.z + Math.sin(a) * 4, Math.cos(a) * v, 8 + Math.random() * 14, Math.sin(a) * v, Math.random() < 0.5 ? SAND : SAND_PALE, 0.8, 3 + Math.random() * 3, 1.6, { grow: 2.2, gravity: 9, drag: 1.2 });
-      }
-      this.sfx.roar();
-      this.knockOut(car, null, 0, 0, 'worm');
-    } else if (lp) this.toast(lp, why === 'fled' ? 'YOU FLED TO THE ROCK: THE MAKER TURNS AWAY' : 'THE TRIAL IS LOST', 'bad');
-  }
-
   /** What the trial overlay shows for this player right now. */
   private trialHud(car: Car, pad = false) {
     const st = this.trialState.get(car);
     if (!st) return null;
     const touch = matchMedia('(pointer: coarse)').matches;
-    const key = pad ? 'HOOK' : touch ? 'TAP!' : 'CLICK';
-    if (st.judged) {
-      if (st.result === 'ok') return { title: 'HOOKED!', sub: 'THE WATER OF LIFE IS YOURS · RIDE SHAI-HULUD', ring: null, key: '✔', state: 'ok' as const };
-      const sub = st.why === 'fled' ? 'YOU FLED TO THE ROCK' : st.why === 'ko' ? 'KNOCKED OUT' : st.why === 'miss' ? 'TOO EARLY: THE HOOKS SLIPPED' : 'TOO LATE: IT TOOK YOU';
-      return { title: 'TRIAL FAILED', sub, ring: null, key: '✖', state: 'bad' as const };
+    if (st.judged) return { title: 'HOOKED!', sub: st.auto ? 'YOUR HOOKS BIT · RIDE SHAI-HULUD' : 'THE WATER OF LIFE IS YOURS · RIDE SHAI-HULUD', ring: null, key: '✔', state: 'ok' as const };
+    const m = Math.round(this.trials.distance(car));
+    if (!st.go) {
+      const sub = st.held === 'rock' ? 'GET BACK ON THE SAND · IT CAN\'T REACH YOU ON ROCK' : st.held === 'ko' ? 'HOLD ON… IT WAITS FOR YOU'
+        : `${m} M · GREEN AT ${GREEN_DIST} M`;
+      return { title: 'SHAI-HULUD COMES', sub, ring: null, key: '' };
     }
     const left = CALL_TIME - st.t;
-    const m = Math.round(this.trials.distance(car));
-    if (left > RING_TIME) return { title: 'SHAI-HULUD COMES', sub: `${m} M · STAY ON OPEN SAND · TAP WHEN IT REARS UP`, ring: null, key };
-    return { title: 'HOOK IT!', sub: touch || pad ? 'TAP ANYWHERE' : 'CLICK ANYWHERE · OR Q / E', ring: Math.max(0, left / RING_TIME), key };
+    return { title: 'RIDE IT!', sub: pad || touch ? 'TAP ANYWHERE' : 'CLICK ANYWHERE · OR Q / E', ring: Math.max(0, left / RING_TIME), key: 'RIDE', state: 'go' as const };
   }
 
   // -------------------------------------------------------------------------
@@ -1598,13 +1619,56 @@ export class Game {
   /** The ride is over: straight back onto the wheels at full speed, no slowdown. */
   private endRide(car: Car) {
     car.ride = 0;
-    car.miniBoost = Math.max(car.miniBoost, 1.3); // keeps the worm's pace, then settles to normal top speed
+    car.rideS = -1;
+    // back on the wheels, pointing down the road at a speed a car can hold
+    const t = this.world.track;
+    const tg = t.tan[car.idx];
+    car.yaw = Math.atan2(tg.x, tg.z);
+    car.yawRate = 0;
+    const v = Math.min(car.speed, 54);
+    car.vel.set(tg.x * v, 0, tg.z * v);
+    car.miniBoost = Math.max(car.miniBoost, 1.3); // keeps the pace, then settles to normal top speed
     car.wormImmune = Math.max(car.wormImmune, 2);
     const lp = this.lpOf(car);
     if (lp) {
       this.toast(lp, 'BACK ON WHEELS', 'info');
       if (lp === this.locals[0]) { this.rideMusic?.(); this.rideMusic = null; }
     }
+  }
+
+  /** Over the chasm gap or still inside a rock wall: keep riding a moment longer. */
+  private badDismount(car: Car) {
+    const t = this.world.track, ch = t.chasm;
+    const d = (car.idx - ch.a + t.N) % t.N, span = (ch.b - ch.a + t.N) % t.N;
+    if (d <= span + 6 || t.pit[car.idx]) return true;
+    return this.colliders.some((c) => !c.off && (car.pos.x - c.x) ** 2 + (car.pos.z - c.z) ** 2 < (c.r + car.radius + 1) ** 2);
+  }
+
+  /** Riding worms smash what they run into (every screen, so everyone sees the wreckage). */
+  private rideHeadCar: Car[] = [];
+  private wreckTick(dt: number) {
+    const heads = this.heads;
+    heads.length = 0;
+    this.rideHeadCar.length = 0;
+    const h = new THREE.Vector3();
+    for (const c of this.cars) {
+      if (c.ride <= 0) continue;
+      this.rides.headOf(c, h);
+      heads.push({ x: h.x, z: h.z, vx: c.vel.x, vz: c.vel.z, r: 5.5 });
+      this.rideHeadCar.push(c);
+    }
+    this.wrecker.update(dt, heads, this.cars);
+  }
+
+  private onSmash(x: number, z: number, size: number, by: Car | undefined) {
+    const lp = by && this.lpOf(by);
+    if (lp) {
+      lp.cam.shake = Math.max(lp.cam.shake, Math.min(0.7, 0.25 + size * 0.08));
+      this.haptic(by!, 40 + Math.min(60, size * 12), 0.6);
+      if (this.phase === 'race') by!.score += 20;
+    }
+    const me = this.locals[0]?.car;
+    if (me && (me.pos.x - x) ** 2 + (me.pos.z - z) ** 2 < 120 * 120) this.sfx.smash(Math.min(1, 0.4 + size * 0.15));
   }
 
   /** A riding worm swallows whatever is in front of it. Each screen checks only its own cars. */
@@ -1615,7 +1679,7 @@ export class Game {
       this.rides.headOf(r, head);
       for (const c of this.cars) {
         if (!c.local || c === r || c.koT > 0 || c.shield > 0 || c.ride > 0 || c.ab.phase > 0 || c.finished) continue;
-        if ((c.pos.x - head.x) ** 2 + (c.pos.z - head.z) ** 2 > 7.5 * 7.5) continue;
+        if ((c.pos.x - head.x) ** 2 + (c.pos.z - head.z) ** 2 > 9.5 * 9.5) continue;
         const dir = c.pos.clone().sub(r.pos).setY(0).normalize();
         if (c.ab.guard > 0 || c.ab.rage > 0) { c.knock(dir, 14); continue; } // shielded: thrown aside, not swallowed
         c.knock(dir, 10);
@@ -1741,8 +1805,9 @@ export class Game {
     }
     // rocks last, so a car shoved by another car can't end up inside a rock
     for (const car of cars) {
-      if (!car.local) continue;
+      if (!car.local || car.ride > 0) continue; // a ridden worm goes straight through (and smashes it)
       for (const c of this.colliders) {
+        if (c.off) continue;
         const dx = car.pos.x - c.x, dz = car.pos.z - c.z;
         const r = c.r + car.radius * 0.8;
         const d2 = dx * dx + dz * dz;
@@ -1764,7 +1829,7 @@ export class Game {
     // canyon walls are solid
     const t = this.world.track;
     for (const car of cars) {
-      if (!car.local || !t.wall[car.idx]) continue;
+      if (!car.local || !t.wall[car.idx] || car.ride > 0) continue;
       const pr = t.project(car.pos.x, car.pos.z, 30);
       if (!pr) continue;
       const lim = pr.halfW + 0.5;
@@ -2351,9 +2416,20 @@ export class Game {
     this.hud.setViewports(vps, this.locals.map((l) => ({ name: l.name, color: l.car?.style.primary ?? '#fff' })));
   }
 
+  private frameNo = 0;
   private render(dt: number) {
     const r = this.renderer;
     const H = innerHeight;
+    // shadows: drawn once per frame however many players share the screen; on the low tier every other frame
+    r.shadowMap.autoUpdate = false;
+    r.shadowMap.needsUpdate = this.tier !== 'low' || (this.frameNo++ & 1) === 0;
+    // far-off cars skip their small parts; labels fade out on cars right beside you (they'd fill a phone screen)
+    for (const c of this.cars) {
+      let d2 = Infinity;
+      for (const lp of this.locals) d2 = Math.min(d2, lp.cam.cam.position.distanceToSquared(c.pos));
+      c.setFar(d2 > 85 * 85);
+      (c.tag.material as THREE.SpriteMaterial).opacity = THREE.MathUtils.smoothstep(Math.sqrt(d2), 7, 15);
+    }
     r.setScissorTest(false);
     r.clear();
     if (this.locals.length <= 1 && this.post) {
@@ -2399,7 +2475,7 @@ export class Game {
       pos: car ? ranked.indexOf(car) + 1 : 0, total: this.cars.length,
       lap: car ? Math.max(1, Math.min(car.lap, LAPS)) : 1, laps: LAPS, time: this.raceTime,
       speed: car?.speed ?? 0, spice: car?.spice ?? 0, water: Math.max(0, car?.water ?? 0), heat: car?.heat ?? 0,
-      boosting: !!car?.boosting, danger: car && this.trialState.has(car) ? Math.min(1, this.trialState.get(car)!.t / CALL_TIME) : lp.cam.danger, armor: car ? (car.armor / car.armorMax) * 100 : MAX_ARMOR, ko: (car?.koT ?? 0) > 0,
+      boosting: !!car?.boosting, danger: car && this.trialState.has(car) ? (this.trialState.get(car)!.go ? 0 : Math.min(1, this.trialState.get(car)!.t / CALL_TIME)) : lp.cam.danger, armor: car ? (car.armor / car.armorMax) * 100 : MAX_ARMOR, ko: (car?.koT ?? 0) > 0,
       order: ranked.map((c) => this.cars.indexOf(c)),
       honour: car?.honour ?? 0,
     };
@@ -2443,6 +2519,7 @@ export class Game {
         active: a.guard > 0 || a.phase > 0 || a.reflect > 0 || a.rage > 0 || a.aura > 0 || a.speed > 0 || a.bash > 0,
         ride: c0.ride > 0 ? c0.ride / RIDE_TIME : 0, color: c0.hero.livery.glow,
         thumper: this.phase === 'race' && c0.honour >= HONOUR_MAX && !this.trialState.has(c0) && c0.ride <= 0,
+        honour: c0.honour,
       });
     } else this.hud.setAbility(null);
     this.hud.setTrial(c0 && this.phase === 'race' ? this.trialHud(c0) : null);

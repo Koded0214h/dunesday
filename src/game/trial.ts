@@ -11,17 +11,25 @@ import { WormBody, buildHead, type WormHead } from './wormModel';
  *  2. The thumper: at full honour YOU choose when to plant it (T / d-pad left-right / the THUMPER
  *     button). Shai-Hulud answers: you watch it surge toward you across the sand, humps breaking the
  *     surface. Flee to rock and the trial is over.
- *  3. The hook: it rears up in front of you, maw open, as a ring closes on the target. One tap or
- *     click anywhere (or attack/defend) then sinks your maker hooks and you ride it. Early taps are
- *     ignored; leave it too late and it swallows you.
+ *  3. The hook: once it's within GREEN_DIST everything turns green (the worm's marker, a ring of light
+ *     round its head, the HUD, the phone's buttons). Any tap then sinks your maker hooks and you ride it.
+ *     Taps before green are ignored, and if you never tap you're carried onto it anyway when it arrives:
+ *     the trial can't be failed, only earned. Running onto rock or getting knocked out just holds it back.
  * This file draws it (the thumper and the approaching worm, on every screen); the rules live in game.ts.
  */
 export const HONOUR_MAX = 100;
 export const CALL_TIME = 6; // seconds from the thumper to the worm arriving
-export const RING_TIME = 1.5; // the closing ring (and the rearing head) for this long before it arrives
-export const HOOK_WINDOW = 0.5; // seconds after the arrival you can still hook it (any tap once it rears counts)
 const START_DIST = 125; // metres away when it first breaks the surface
 const END_DIST = 9; // it rears up this far in front of you
+/** Within this many metres it's GREEN: tap and you ride it. */
+export const GREEN_DIST = 50;
+/** Seconds after the thumper when it reaches GREEN_DIST. */
+export const GREEN_TIME = CALL_TIME * (1 - (GREEN_DIST - END_DIST) / (START_DIST - END_DIST));
+/** The ring on the HUD closes over the green window. */
+export const RING_TIME = CALL_TIME - GREEN_TIME;
+/** Seconds after it arrives before you're carried onto it anyway (no tap needed). */
+export const AUTO_RIDE = 0.35;
+const RISE = 1.5; // the head rears up over the last seconds
 const R = 6; // body radius (the hunting worm is 7.2)
 const SEG = 22;
 const SP = 3.3; // spacing between spine points
@@ -50,6 +58,29 @@ function markerTexture() {
   markerTex.colorSpace = THREE.SRGBColorSpace;
   return markerTex;
 }
+/** The same chevron in green: it's in range, tap to ride. */
+let goTex: THREE.CanvasTexture | null = null;
+function goTexture() {
+  if (goTex) return goTex;
+  const cv = document.createElement('canvas');
+  cv.width = cv.height = 128;
+  const g = cv.getContext('2d')!;
+  g.lineJoin = 'round';
+  g.beginPath(); g.moveTo(22, 34); g.lineTo(64, 96); g.lineTo(106, 34); g.lineTo(64, 58); g.closePath();
+  g.shadowColor = 'rgba(40,255,110,1)';
+  g.shadowBlur = 22;
+  g.fillStyle = '#3dff7a';
+  g.fill();
+  g.shadowBlur = 0;
+  g.lineWidth = 7;
+  g.strokeStyle = '#03250f';
+  g.stroke();
+  goTex = new THREE.CanvasTexture(cv);
+  goTex.colorSpace = THREE.SRGBColorSpace;
+  return goTex;
+}
+const GO = new THREE.Color(0.35, 3.2, 0.9); // over-bright: it blooms on the graphics tiers that have bloom
+const GO_THROAT = new THREE.Color('#38ff7a');
 
 const SAND = new THREE.Color('#d9a467');
 const SAND_PALE = new THREE.Color('#ecc996');
@@ -69,6 +100,12 @@ interface Active {
   spine: THREE.Vector3[];
   headPos: THREE.Vector3;
   marker: THREE.Sprite;
+  /** Progress toward you (seconds): stops while you're held up (on rock, knocked out). `t` keeps the animation going. */
+  prog: number;
+  hold: boolean;
+  go: boolean;
+  ring: THREE.Mesh; // a ring of green light on the sand round its head, once it's in range
+  beam: THREE.Mesh; // and a pillar of it, visible over the dunes and other cars
 }
 
 export class MakerTrials {
@@ -79,6 +116,8 @@ export class MakerTrials {
   constructor(private scene: THREE.Scene, private world: World, private fx: Particles) {}
 
   isOn(car: Car) { return this.active.has(car) && this.active.get(car)!.ending < 0; }
+  /** Hold the worm where it is (the player ran onto rock or was knocked out). */
+  hold(car: Car, v: boolean) { const a = this.active.get(car); if (a) a.hold = v; }
   /** Metres between the worm's head and the car (for the HUD). */
   distance(car: Car) {
     const a = this.active.get(car);
@@ -112,8 +151,18 @@ export class MakerTrials {
     const marker = new THREE.Sprite(new THREE.SpriteMaterial({ map: markerTexture(), depthTest: false, depthWrite: false, sizeAttenuation: false, fog: false, transparent: true }));
     marker.renderOrder = 1000;
     marker.visible = false;
-    this.scene.add(thumper, body.mesh, maw.group, marker);
-    const a: Active = { car, t: 0, thumper, head, side: Math.random() < 0.5 ? -1 : 1, lastThump: -1, ending: -1, ok: false, body, maw, spine, headPos: new THREE.Vector3(), marker };
+    const glow = (m: THREE.Material) => Object.assign(m, { transparent: true, depthWrite: false, fog: false, toneMapped: false, blending: THREE.AdditiveBlending });
+    const ringGeo = new THREE.RingGeometry(R * 1.7, R * 2.3, 56);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ring = new THREE.Mesh(ringGeo, glow(new THREE.MeshBasicMaterial({ color: GO, side: THREE.DoubleSide })));
+    const beamGeo = new THREE.CylinderGeometry(R * 0.55, R * 1.1, 60, 20, 1, true);
+    beamGeo.translate(0, 30, 0);
+    const beam = new THREE.Mesh(beamGeo, glow(new THREE.MeshBasicMaterial({ color: GO, side: THREE.DoubleSide, opacity: 0.22 })));
+    ring.visible = beam.visible = false;
+    ring.renderOrder = beam.renderOrder = 999;
+    this.scene.add(thumper, body.mesh, maw.group, marker, ring, beam);
+    const a: Active = { car, t: 0, thumper, head, side: Math.random() < 0.5 ? -1 : 1, lastThump: -1, ending: -1, ok: false, body, maw, spine, headPos: new THREE.Vector3(), marker,
+      prog: 0, hold: false, go: false, ring, beam };
     this.active.set(car, a);
     this.pose(a, 0);
     // the thumper drives into the sand
@@ -135,7 +184,7 @@ export class MakerTrials {
     if (!a || a.ending >= 0) return;
     a.ending = 0;
     a.ok = ok;
-    a.marker.visible = false;
+    a.marker.visible = a.ring.visible = a.beam.visible = false;
     if (ok) this.scene.remove(a.body.mesh, a.maw.group);
   }
 
@@ -144,8 +193,9 @@ export class MakerTrials {
   private remove(car: Car) {
     const a = this.active.get(car);
     if (!a) return;
-    this.scene.remove(a.thumper, a.body.mesh, a.maw.group, a.marker);
+    this.scene.remove(a.thumper, a.body.mesh, a.maw.group, a.marker, a.ring, a.beam);
     a.marker.material.dispose();
+    for (const m of [a.ring, a.beam]) { m.geometry.dispose(); (m.material as THREE.Material).dispose(); }
     this.active.delete(car);
   }
 
@@ -154,6 +204,7 @@ export class MakerTrials {
   update(dt: number) {
     for (const a of [...this.active.values()]) {
       a.t += dt;
+      if (!a.hold && a.ending < 0) a.prog += dt;
       // thump, thump: a sharp strike every 0.55 s
       const ph = (a.t % 0.55) / 0.55;
       a.head.position.y = 2.6 + (ph < 0.15 ? -0.5 * (1 - ph / 0.15) : 0.25 * Math.sin(Math.PI * (ph - 0.15) / 0.85));
@@ -187,9 +238,9 @@ export class MakerTrials {
    */
   private pose(a: Active, dt: number) {
     const c = a.car.pos, f = a.car.forward;
-    const tt = a.ending >= 0 ? CALL_TIME + a.ending : a.t;
+    const tt = a.ending >= 0 ? CALL_TIME + a.ending : a.prog;
     const k = Math.max(0, 1 - tt / CALL_TIME);
-    const rear = THREE.MathUtils.smoothstep(tt, CALL_TIME - RING_TIME, CALL_TIME);
+    const rear = THREE.MathUtils.smoothstep(tt, CALL_TIME - RISE, CALL_TIME);
     const lunge = a.ending >= 0 ? Math.min(1, a.ending / 0.5) : 0; // missed: it drives through where you are
     const dive = a.ending >= 0 ? THREE.MathUtils.smoothstep(a.ending, 0.6, 1.8) : 0;
     const dist = Math.max(0, END_DIST + (START_DIST - END_DIST) * k - lunge * END_DIST);
@@ -218,17 +269,35 @@ export class MakerTrials {
     // face the car (and tip up as it rears)
     // (charging in, it noses down so you see its armoured crown rather than straight down its throat)
     a.maw.group.lookAt(h0.x + (h0.x - h1.x), h0.y + (h0.y - h1.y) + rear * 3 - (1 - rear) * 1.6, h0.z + (h0.z - h1.z));
-    // a marker over its head on the player's own screen until it rears (cars ahead can hide the body)
-    a.marker.visible = a.car.local && a.ending < 0 && rear < 0.6;
+    // a marker over its head on the player's own screen (cars ahead can hide the body): orange while it's
+    // coming, GREEN once it's in range (with a ring and a pillar of green light), and it stays until you're on
+    const go = tt >= GREEN_TIME && a.ending < 0;
+    if (go !== a.go) {
+      a.go = go;
+      a.marker.material.map = go ? goTexture() : markerTexture();
+      a.marker.material.needsUpdate = true;
+      a.maw.throat.emissive.copy(go ? GO_THROAT : new THREE.Color('#ff6a1a'));
+    }
+    const mine = a.car.local && a.ending < 0;
+    a.marker.visible = mine && (go || rear < 0.6);
     if (a.marker.visible) {
-      a.marker.position.set(h0.x, h0.y + R * 2.6 + Math.sin(a.t * 6) * 0.8, h0.z);
-      const s = 0.13 * (1 + 0.12 * Math.sin(a.t * 9));
+      a.marker.position.set(h0.x, h0.y + R * (go ? 3.2 : 2.6) + Math.sin(a.t * 6) * 0.8, h0.z);
+      const s = (go ? 0.19 : 0.13) * (1 + 0.12 * Math.sin(a.t * (go ? 14 : 9)));
       a.marker.scale.set(s, s, 1);
-      a.marker.material.opacity = 1 - THREE.MathUtils.smoothstep(rear, 0.2, 0.6);
+      a.marker.material.opacity = go ? 1 : 1 - THREE.MathUtils.smoothstep(rear, 0.2, 0.6);
+    }
+    a.ring.visible = a.beam.visible = mine && go;
+    if (a.ring.visible) {
+      const pulse = 0.5 + 0.5 * Math.sin(a.t * 12);
+      a.ring.position.set(h0.x, this.ground(h0.x, h0.z) + 0.4, h0.z);
+      a.ring.scale.setScalar(1 + 0.12 * pulse);
+      (a.ring.material as THREE.MeshBasicMaterial).opacity = 0.6 + 0.4 * pulse;
+      a.beam.position.set(h0.x, this.ground(h0.x, h0.z), h0.z);
+      (a.beam.material as THREE.MeshBasicMaterial).opacity = 0.14 + 0.12 * pulse;
     }
     const open = Math.max(rear, lunge * (1 - dive));
     for (const p of a.maw.petals) p.rotation.x = -open * 1.05 - 0.05;
-    a.maw.throat.emissiveIntensity = 0.5 + open * 2;
+    a.maw.throat.emissiveIntensity = 0.5 + open * 2 + (go ? 1.5 : 0);
     if (dt <= 0) return;
     // sand: a bow wave thrown off the head, walls of spray where the back breaks the surface, a dust trail
     const n = a.ending >= 0 ? 0.4 : 1;

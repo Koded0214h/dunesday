@@ -172,7 +172,7 @@ export class RideWorms {
   }
 
   private preyAhead(car: Car) {
-    return this.cars.some((c) => c !== car && c.koT <= 0 && c.pos.distanceToSquared(car.pos) < 24 * 24 &&
+    return this.cars.some((c) => c !== car && c.koT <= 0 && c.pos.distanceToSquared(car.pos) < 55 * 55 && // it's fast: open up early
       (c.pos.x - car.pos.x) * Math.sin(car.yaw) + (c.pos.z - car.pos.z) * Math.cos(car.yaw) > 0);
   }
 

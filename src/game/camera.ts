@@ -43,11 +43,12 @@ export class ChaseCam {
       const ang = sw * Math.PI * 1.1;
       const fx = f.x * Math.cos(ang) - f.z * Math.sin(ang), fz = f.z * Math.cos(ang) + f.x * Math.sin(ang);
       desired = new THREE.Vector3(car.pos.x - fx * (dist + sw * 5), car.pos.y + height + sw * 2.5, car.pos.z - fz * (dist + sw * 5));
-      look = new THREE.Vector3(car.pos.x + f.x * 6, car.pos.y + 1.5 + (h - 3) * 0.4, car.pos.z + f.z * 6);
-      rate = 7;
+      look = new THREE.Vector3(car.pos.x + f.x * (riding ? 14 : 6), car.pos.y + 1.5 + (h - 3) * 0.4, car.pos.z + f.z * (riding ? 14 : 6));
+      rate = riding ? 11 : 7; // keeps up with a worm doing 330 km/h
     }
-    const fovTarget = mode === 'orbit' ? 55 : 64 + Math.min(sp, 60) * 0.22 + (car.boosting ? 10 : 0) + this.trial * 6;
-    this.aim(dt, desired, look, rate, world, fovTarget, car.boosting && mode === 'chase' ? 0.05 : 0);
+    const riding = car.ride > 0 && mode === 'chase';
+    const fovTarget = mode === 'orbit' ? 55 : 64 + Math.min(sp, 60) * 0.22 + (car.boosting ? 10 : 0) + this.trial * 6 + (riding ? 12 : 0);
+    this.aim(dt, desired, look, rate, world, fovTarget, (car.boosting || riding) && mode === 'chase' ? (riding ? 0.09 : 0.05) : 0);
   }
 
   /** Move toward any shot (showroom, cinematic cuts), keeping clear of the dunes. */

@@ -7,6 +7,8 @@
 import { Session } from './net';
 import { buzz } from './haptics';
 import { TiltSteer } from './tilt';
+import { registerSW, install, installHelp, installOffered, onInstallChange, isStandalone, enterFullscreen, isIOS } from './pwa';
+import { loadBtnSize, sizePanelHtml, bindSizePanel, type BtnSize } from './btnsize';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const params = new URLSearchParams(location.search);
@@ -23,17 +25,22 @@ codeInput.value = (params.get('room') || localStorage.getItem('dunesday-code') |
 nameInput.value = localStorage.getItem('dunesday-name') || '';
 const displayId = Number(params.get('d') || 0) || undefined;
 
-// Fullscreen helpers first, so CONNECT can always use them
-const standalone = matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches || (navigator as any).standalone === true;
+// Fullscreen + installing, first, so CONNECT can always use them
+const standalone = isStandalone();
 const canFullscreen = !!document.documentElement.requestFullscreen;
-const isIOS = /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 if (isIOS && !standalone) $('iosTip').classList.remove('hidden');
+registerSW();
+const syncInstall = () => $('install').classList.toggle('hidden', !installOffered());
+onInstallChange(syncInstall);
+syncInstall();
+$('install').addEventListener('click', async () => {
+  const r = await install();
+  const help = $('installHelp');
+  help.classList.toggle('hidden', r === 'installed' || r === 'dismissed');
+  if (r !== 'installed' && r !== 'dismissed') help.textContent = installHelp[r];
+});
 
-async function goFullscreen() {
-  if (standalone) return;
-  try { if (canFullscreen && !document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' }); } catch { /* refused */ }
-  try { await (screen.orientation as any).lock('landscape'); } catch { /* unsupported */ }
-}
+async function goFullscreen() { await enterFullscreen(true); }
 
 const tilt = new TiltSteer();
 const held = { left: 0, right: 0, brake: 0, drift: 0, boost: 0, gas: 0 };
@@ -116,22 +123,25 @@ function act(a: 'start' | 'reset' | 'pause' | 'attack' | 'defend' | 'thumper' | 
 // Controls
 // ---------------------------------------------------------------------------
 
-function hold(el: HTMLElement, key: keyof typeof held) {
+// the key is read on each press: the big button is GAS or NOS depending on AUTO GAS
+function hold(el: HTMLElement) {
+  let key: keyof typeof held | null = null;
   const on = (e: PointerEvent) => {
     e.preventDefault();
     el.setPointerCapture(e.pointerId);
+    key = el.dataset.k as keyof typeof held;
     held[key] = 1;
     el.classList.add('on');
-    navigator.vibrate?.(key === 'boost' ? 25 : 8);
+    navigator.vibrate?.(key === 'boost' ? 25 : 10);
     send();
   };
-  const off = () => { held[key] = 0; el.classList.remove('on'); send(); };
+  const off = () => { if (key) held[key] = 0; key = null; el.classList.remove('on'); send(); };
   el.addEventListener('pointerdown', on);
   el.addEventListener('pointerup', off);
   el.addEventListener('pointercancel', off);
   el.addEventListener('lostpointercapture', off);
 }
-document.querySelectorAll<HTMLElement>('[data-k]').forEach((el) => hold(el, el.dataset.k as keyof typeof held));
+document.querySelectorAll<HTMLElement>('[data-k]').forEach((el) => hold(el));
 
 $('start').addEventListener('click', () => act('start'));
 
@@ -151,6 +161,8 @@ tap($('atk'), () => act('attack'));
 tap($('def'), () => act('defend'));
 tap($('thump'), () => act('thumper'));
 tap($('trial'), () => { act('attack'); navigator.vibrate?.(30); }); // during the trial any tap on the dash is the hook
+// buzz on touch-down for every wheel button, so you feel the press without looking
+document.querySelectorAll<HTMLElement>('.act.power, .act.thump').forEach((b) => b.addEventListener('pointerdown', () => navigator.vibrate?.(18)));
 tap($('hprev'), () => act('heroPrev'));
 tap($('hnext'), () => act('heroNext'));
 $('reset').addEventListener('click', () => act('reset'));
@@ -183,9 +195,63 @@ function applyMode() {
   $('cal').classList.toggle('hidden', mode !== 'tilt');
   $('inv').classList.toggle('hidden', mode !== 'tilt');
   $('auto').classList.toggle('on', autoGas);
-  document.querySelector('.right')!.classList.toggle('auto', autoGas);
+  // auto gas: the big button is NOS. Manual: it's GAS, and NOS joins the arc
+  const big = $('big');
+  big.dataset.k = autoGas ? 'boost' : 'gas';
+  big.classList.toggle('gas', !autoGas);
+  $('bigN').textContent = autoGas ? 'NOS' : 'GAS';
+  $('bigS').textContent = autoGas ? 'BOOST' : 'HOLD';
+  $('nosSlot').classList.toggle('hidden', autoGas);
+  held.gas = 0; held.boost = 0;
   document.querySelectorAll<HTMLElement>('#modes .opt').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  layoutWheel();
 }
+
+// button sizes (SIZE in the header): saved on the phone, shared with the game's own touch controls
+let size: BtnSize = loadBtnSize();
+const sizer = $('sizer');
+sizer.innerHTML = sizePanelHtml();
+const showSize = bindSizePanel(sizer, () => size, (s) => { size = s; layoutWheel(); }, () => { sizer.classList.add('hidden'); $('size').classList.remove('on'); });
+$('size').addEventListener('click', () => {
+  const open = sizer.classList.toggle('hidden') === false;
+  $('size').classList.toggle('on', open);
+  if (open) showSize();
+});
+
+/**
+ * The thumb wheel: the big button sits where the right thumb rests (bottom-right corner) and the rest
+ * fan out on an arc around it, from low on the left round to the top, so each is one roll of the thumb away.
+ * Bigger buttons widen the right column (the steering wheel gives up the room).
+ */
+function layoutWheel() {
+  const right = $('right'), cockpit = right.parentElement as HTMLElement;
+  if (!right.offsetParent) return; // not on screen yet
+  const slots = [...document.querySelectorAll<HTMLElement>('#cluster .slot')].filter((b) => !b.classList.contains('hidden'));
+  const n = slots.length;
+  // sizes in units of ~1% of the screen height, scaled by the player's choice
+  const bigU = 37 * size.all * size.big, smallU = (n > 5 ? 16 : 17.5) * size.all, gapU = (n > 5 ? 11.5 : 8.75) * size.all;
+  const RU = Math.max(bigU / 2 + gapU + smallU / 2, smallU * 1.95);
+  const needU = 2 + bigU / 2 + RU * 0.97 + smallU / 2; // width from the right edge to the far side of the leftmost button
+  const highU = 1.5 + bigU / 2 + RU + smallU / 2;
+  const W = cockpit.clientWidth;
+  const u = Math.min(innerHeight / 100, (W * 0.52 - 8) / needU, (right.clientHeight - 4) / highU);
+  cockpit.style.setProperty('--rc', `${Math.max(W * 0.36, needU * u + 8)}px`);
+  const box = right.getBoundingClientRect();
+  const bigD = bigU * u, small = smallU * u, R = RU * u;
+  const cx = box.width - bigD / 2 - 2 * u, cy = box.height - bigD / 2 - 1.5 * u;
+  const big = $('big');
+  Object.assign(big.style, { left: `${cx - bigD / 2}px`, top: `${cy - bigD / 2}px` });
+  big.style.setProperty('--s', `${bigD}px`);
+  const a0 = 194, a1 = n > 5 ? 66 : 74; // degrees: just below horizontal-left round to just past straight up
+  slots.forEach((b, k) => {
+    const a = ((a0 + ((a1 - a0) * k) / Math.max(1, n - 1)) * Math.PI) / 180;
+    const x = cx + Math.cos(a) * R, y = cy - Math.sin(a) * R;
+    Object.assign(b.style, { left: `${x - small / 2}px`, top: `${y - small / 2}px` });
+    b.style.setProperty('--s', `${small}px`);
+  });
+}
+addEventListener('resize', () => requestAnimationFrame(layoutWheel));
+screen.orientation?.addEventListener?.('change', () => setTimeout(layoutWheel, 200));
 
 // Drag-the-wheel: rotate it around its centre with your thumb (springs back when released)
 const wheel = $('wheel') as unknown as SVGElement & HTMLElement;
@@ -365,7 +431,8 @@ function renderState(m: any) {
   $('who').textContent = m.name ?? '';
   $('who').style.color = m.color ?? '';
   spice = m.sp;
-  document.querySelector('.nos')!.classList.toggle('empty', spice <= 0);
+  $('big').classList.toggle('empty', autoGas && spice <= 0);
+  $('nosSlot').classList.toggle('empty', spice <= 0);
   renderPowers(m);
   drawSpeedo(m.kmh ?? 0, !!m.bo);
   drawMap(m.cars ?? [], m.w ?? 0);
@@ -374,19 +441,27 @@ function renderState(m: any) {
 // Hero powers, honour + the Maker Trial, worm riding, knockouts and the driver picker
 let wasReady = false, wasKo = false, wasRing = false;
 let ring = { v: -1, at: 0 };
-const RING_MS = 1500; // the closing ring's length on the game screen (trial.ts RING_TIME)
+const RING_MS = 2120; // the closing ring's length on the game screen (trial.ts RING_TIME: the green window)
 
+let wasThump = false;
 function renderPowers(m: any) {
   const racing = m.phase === 'race' || m.phase === 'countdown';
-  const abil = $('abil');
-  abil.style.setProperty('--hc', m.hc ?? '#ff8a1e');
+  const cl = $('cluster'), pw = $('powers');
+  const hc = m.hc ?? '#ff8a1e';
+  cl.style.setProperty('--hc', hc);
+  pw.style.setProperty('--hc', hc);
   $('atkN').textContent = m.atk ?? 'ATTACK';
   $('defN').textContent = m.def ?? 'DEFEND';
   const ready = racing && !!m.rd;
-  abil.classList.toggle('ready', ready);
-  abil.classList.toggle('active', !!m.on);
-  $('charge').style.setProperty('--k', String(Math.min(1, (m.ch ?? 0) / 100)));
-  $('chargeV').textContent = ready ? 'GO' : `${m.ch ?? 0}%`;
+  const k = String(Math.min(1, (m.ch ?? 0) / 100));
+  cl.classList.toggle('ready', ready);
+  cl.classList.toggle('active', !!m.on);
+  $('atk').style.setProperty('--k', k);
+  $('def').style.setProperty('--k', k);
+  pw.style.setProperty('--k', k);
+  pw.classList.toggle('ready', ready);
+  $('powN').textContent = `${m.atk ?? 'ATTACK'} · ${m.def ?? 'DEFEND'}`;
+  $('chargeV').textContent = ready ? 'READY' : `${m.ch ?? 0}%`;
   if (ready && !wasReady) buzz([40, 60, 40], 0.5);
   wasReady = ready;
 
@@ -394,11 +469,16 @@ function renderPowers(m: any) {
   $('honour').style.transform = `scaleX(${(m.hn ?? 0) / 100})`;
 
   const thump = racing && !!m.th;
-  $('thump').classList.toggle('hidden', !thump);
+  const th = $('thump');
+  th.classList.toggle('full', thump);
+  th.style.setProperty('--k', String(Math.min(1, (m.hn ?? 0) / 100)));
+  if (thump && !wasThump) buzz([60, 80, 60, 80, 160], 0.8); // full honour: feel it without looking
+  wasThump = thump;
 
   const riding = (m.ride ?? 0) > 0;
   $('ridebar').classList.toggle('hidden', !riding);
-  abil.classList.toggle('hidden', riding);
+  pw.classList.toggle('hidden', riding);
+  cl.classList.toggle('riding', riding);
   $('ride').style.transform = `scaleX(${m.ride ?? 0})`;
 
   const ko = racing && !!m.ko;
@@ -413,17 +493,23 @@ function renderPowers(m: any) {
   if (tr) {
     $('trT').textContent = tr.ti;
     $('trS').textContent = tr.su;
-    $('trK').textContent = tr.st === 'ok' ? '✔' : tr.st === 'bad' ? '✖' : tr.rg >= 0 ? 'HOOK' : 'WAIT…';
+    const go = tr.st === 'go';
+    $('trK').textContent = tr.st === 'ok' ? '✔' : tr.st === 'bad' ? '✖' : go ? 'RIDE' : 'WAIT…';
     el.classList.toggle('ok', tr.st === 'ok');
     el.classList.toggle('bad', tr.st === 'bad');
-    el.classList.toggle('wait', tr.rg < 0 && !tr.st);
-    if (tr.rg >= 0 && !tr.st) {
+    el.classList.toggle('go', go);
+    el.classList.toggle('wait', !go && tr.st !== 'ok' && tr.st !== 'bad');
+    if (go) {
       ring = { v: tr.rg, at: performance.now() };
       if (!wasRing) buzz([120, 60, 120], 1);
     } else ring.v = -1;
     if (tr.st === 'ok' && wasRing) buzz([80, 40, 80, 40, 200], 1);
   } else ring.v = -1;
-  wasRing = !!tr && tr.rg >= 0 && !tr.st;
+  wasRing = !!tr && tr.st === 'go';
+  cl.classList.toggle('hook', wasRing);
+  const hookLbl = wasRing ? 'RIDE' : null;
+  if (hookLbl) { $('atkN').textContent = hookLbl; $('defN').textContent = hookLbl; }
+  th.querySelector('b')!.textContent = hookLbl ?? 'THUMPER';
 
   // lobby: choose your driver
   const lobby = m.phase === 'lobby' || m.phase === 'results';
@@ -484,7 +570,7 @@ if (params.has('preview')) {
       hero: 'CAPTAIN VALOR', hc: '#d9a440', atk: 'SHIELD THROW', def: 'SHIELD UP', atkB: 'The shield hits the car ahead, then ricochets to another', defB: 'Blocks every hit for 5 s; your rams hit twice as hard',
       ch: pv === 'race' ? 100 : 64, rd: pv === 'race' ? 1 : 0, on: 0, th: pv === 'race' ? 1 : 0, hn: pv === 'race' ? 100 : 40, ar: 70, ko: pv === 'ko' ? 1 : 0,
       ride: pv === 'ride' ? 0.6 : 0,
-      tr: pv === 'trial' ? { ti: 'HOOK IT!', su: 'STRIKE AS IT REARS · WHEN THE RINGS MEET', rg: (k * 0.67) % 1, st: '' } : 0,
+      tr: pv === 'trial' ? { ti: 'RIDE IT!', su: 'TAP ANYWHERE', rg: (k * 0.67) % 1, st: 'go' } : 0,
       name: 'Ada', color: '#2f7fa8', cars: [[Math.cos(k / 4) * 220, Math.sin(k / 4) * 180, '#2f7fa8', 1], [150, 120, '#b33a2a', 0], [-200, 60, '#3f9b4f', 0]], w: [100, -150] });
   }, 100);
 }

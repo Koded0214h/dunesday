@@ -2,7 +2,7 @@
 // - Built assets (hashed file names), icons and sounds: cache-first (they never change under the same name).
 // - The page itself: network-first, falling back to the cached copy when offline.
 // - Never touches the API, the multiplayer relay, or dev-server modules.
-const CACHE = 'dunesday-v2'; // v2: drops entries poisoned by the dev server's HTML fallback
+const CACHE = 'dunesday-v3'; // v3: new controller + phone layout
 const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -38,12 +38,14 @@ self.addEventListener('fetch', (e) => {
   }
   if (req.mode === 'navigate') {
     e.respondWith((async () => {
+      // the two apps: the game screen and the phone controller
+      const page = url.pathname.startsWith('/controller') ? '/controller.html' : '/';
       try {
         const res = await fetch(req);
-        if (res.ok && url.pathname === '/') (await caches.open(CACHE)).put('/', res.clone());
+        if (res.ok && (url.pathname === '/' || url.pathname === '/controller.html')) (await caches.open(CACHE)).put(page, res.clone());
         return res;
       } catch {
-        return (await caches.match('/')) || Response.error();
+        return (await caches.match(page)) || Response.error();
       }
     })());
   }

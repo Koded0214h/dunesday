@@ -174,6 +174,17 @@ export class Sfx {
     src.start(t);
   }
   /** A thumper striking the sand: a deep, dry thud. */
+  /** Rock shattering under a ridden worm: a deep crack, then grit. */
+  smash(vol = 1) {
+    if (!this.ctx || this.muted) return;
+    const now = this.ctx.currentTime;
+    if (now - this.lastSmash < 0.06) return; // a whole slalom row at once is one crash, not a buzz
+    this.lastSmash = now;
+    this.drum(this.master, now, 0.55 * vol, 'low', []);
+    this.noise(0.35, 900, 0.8, 0.22 * vol, -600);
+    this.noise(0.6, 2600, 1.4, 0.08 * vol, -1800);
+  }
+  private lastSmash = 0;
   thump() {
     if (!this.ctx || this.muted) return;
     this.drum(this.master, this.ctx.currentTime, 0.7, 'low', []);

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { createNoise2D } from 'simplex-noise';
 import { loft, merge } from './cars';
-import { rockMaterial, pbr } from './props';
+import { rockMaterial, pbr, type Smashable } from './props';
+import { objectShow } from './wreck';
 import { buildFremen } from './heroes';
 import { WormBody, buildHead, type Worm } from './worm';
 import { mulberry32, type World, type Collider } from './world';
@@ -540,9 +541,10 @@ export interface DuneWorld {
 }
 
 /** Crashed ornithopters lying across the road: something to swerve around on the fast stretches. */
-function buildWrecks(scene: THREE.Scene, world: World, colliders: Collider[]) {
+function buildWrecks(scene: THREE.Scene, world: World, colliders: Collider[], smash: Smashable[]) {
   const t = world.track;
   const out: THREE.Vector3[] = [];
+  const METAL = new THREE.Color('#6a5644');
   for (const [cp, lat, tilt] of [[2.6, 0.35, 0.5], [13.05, -0.4, -0.35], [30.45, -0.3, 0.6]] as const) {
     const i = t.cpToSample(cp);
     const p = t.pointAt(i, lat * t.halfW[i]);
@@ -560,13 +562,15 @@ function buildWrecks(scene: THREE.Scene, world: World, colliders: Collider[]) {
     th.root.rotation.set(0.12, t.yawAt(i) + 1.2 + tilt, tilt * 0.6);
     th.root.scale.setScalar(0.9);
     scene.add(th.root);
-    colliders.push({ x: p.x, z: p.z, r: 4.2 });
+    const c = { x: p.x, z: p.z, r: 4.2 };
+    colliders.push(c);
+    smash.push({ c, show: objectShow(th.root, 4), tint: METAL });
     out.push(new THREE.Vector3(p.x, world.height(p.x, p.z) + 1.5, p.z));
   }
   return out;
 }
 
-export function buildDune(scene: THREE.Scene, world: World, fx: Particles, colossus: Worm, colliders: Collider[]): DuneWorld {
+export function buildDune(scene: THREE.Scene, world: World, fx: Particles, colossus: Worm, colliders: Collider[], smash: Smashable[]): DuneWorld {
   buildShieldWall(scene);
   buildArrakeen(scene, world);
   const stormMat = buildStorm(scene);
@@ -575,7 +579,7 @@ export function buildDune(scene: THREE.Scene, world: World, fx: Particles, colos
   const harvest = new SpiceHarvest(scene, world, fx, colossus, colliders);
   const cruiser = new CruisingWorm(scene, world, fx);
   const thumpers = buildThumpers(scene, world);
-  const wrecks = buildWrecks(scene, world, colliders);
+  const wrecks = buildWrecks(scene, world, colliders, smash);
   const SMOKE = new THREE.Color('#3a332c');
 
   // three thopters on patrol: over Arrakeen, spotting for the harvester, and shadowing the race

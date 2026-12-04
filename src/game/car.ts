@@ -42,9 +42,12 @@ export const SPICE_REGEN_DELAY = 1.5;
 export const MAX_ARMOR = 100;
 export const KO_TIME = 2.2; // seconds out of action before the respawn
 export const SHIELD_TIME = 3; // can't be knocked out again right after a respawn
-export const RIDE_TIME = 12; // seconds on a sandworm after drinking the Water of Life
-/** A sandworm glides over any sand at the same speed. */
-const RIDE_SURF = { top: 58, grip: 7, drag: 0.04 };
+export const RIDE_TIME = 16; // seconds on a sandworm after drinking the Water of Life (was 12)
+/** A ridden sandworm: far faster than any car (a boosting buggy does ~55 m/s), the same for every hero. */
+export const RIDE_TOP = 92; // m/s ≈ 330 km/h
+const RIDE_ACCEL = 46;
+/** How fast the rider can swing the worm across the road (m/s at full lock). */
+const RIDE_SWING = 30;
 
 /** Hero ability state. Timers (seconds) count down on every screen; effects only matter on the owner's. */
 export interface AbilityState {
@@ -99,6 +102,10 @@ export class Car {
   honour = 0; // Fremen honour toward the Maker Trial (real players only)
   lastAir = 0; // airtime of the jump in progress (for honour on landing)
   rideStartAt = -1e9; // performance.now() when a ride began (remote cars)
+  /** While riding: position along the course (fractional sample index, -1 = not yet on it) and lane (m, + right). */
+  rideS = -1;
+  rideLane = 0;
+  rideV = 0; // the worm's own speed (m/s)
   hitCd = 0; // short gap between counted hits
   lastHitBy: string | null = null;
 
@@ -161,6 +168,19 @@ export class Car {
     this.k.accel = 0.9 + 0.035 * st.accel;
     this.k.grip = 0.88 + 0.04 * st.handling;
     this.k.boost = 0.9 + 0.035 * st.boost;
+    // small parts (mirrors, lamps, bolts, fingers): no shadow, and dropped when the car is far away
+    const flame = this.model.flame;
+    this.model.root.updateMatrixWorld(true);
+    const ws = new THREE.Vector3();
+    this.model.root.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      let p: THREE.Object3D | null = m;
+      while (p) { if (p === flame) return; p = p.parent; }
+      if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+      m.getWorldScale(ws);
+      if (m.geometry.boundingSphere!.radius * Math.max(ws.x, ws.y, ws.z) < 0.3) { m.castShadow = false; this.details.push(m); }
+    });
     this.tag = buildNameTag(label, hero.ui.a, human);
     this.tag.position.y = new THREE.Box3().setFromObject(this.model.root).max.y + 0.9; // trucks are taller than buggies
     this.model.root.add(this.tag);
@@ -168,6 +188,14 @@ export class Car {
 
   /** Floating name label above the car (hidden in the driver's own view). */
   readonly tag: THREE.Sprite;
+  private readonly details: THREE.Mesh[] = [];
+  private far = false;
+  /** Level of detail: far from every camera, the small parts aren't drawn. */
+  setFar(far: boolean) {
+    if (far === this.far) return;
+    this.far = far;
+    for (const m of this.details) m.visible = !far;
+  }
 
   get forward() { return _f.set(Math.sin(this.yaw), 0, Math.cos(this.yaw)); }
   get speed() { return Math.hypot(this.vel.x, this.vel.z); }
@@ -215,13 +243,68 @@ export class Car {
   }
   private readonly wheelOffsets: [number, number][];
 
+  /**
+   * Riding Shai-Hulud: the worm runs the course on its own at a speed no car can match, and nothing
+   * stops it (rocks, walls and cars are the game's problem, not the physics'). The rider swings it
+   * across the road (and out over the verges) to line up whoever is ahead.
+   */
+  private rideStep(dt: number, world: World) {
+    const t = world.track;
+    const N = t.N, ds = t.length / N;
+    this.stunned = 0;
+    this.dehydrated = 0;
+    this.boosting = false;
+    this.drifting = false;
+    if (this.rideS < 0) { // climbing on: start from wherever the car is
+      const pr = t.project(this.pos.x, this.pos.z, 250);
+      this.rideS = pr ? pr.f : this.idx;
+      const hw = pr ? pr.halfW : t.halfW[this.idx];
+      this.rideLane = Math.max(-(hw + 5), Math.min(hw + 5, pr ? pr.lateral : 0));
+      this.rideV = Math.hypot(this.vel.x, this.vel.z);
+    }
+    const v = this.rideV = this.rideV < RIDE_TOP ? Math.min(RIDE_TOP, this.rideV + RIDE_ACCEL * dt) : RIDE_TOP;
+    const s0 = Math.floor(this.rideS), u = this.rideS - s0;
+    const i0 = t.wrap(s0), i1 = t.wrap(s0 + 1);
+    const hw = t.halfW[i0] + (t.halfW[i1] - t.halfW[i0]) * u;
+    // between canyon walls it stays inside them (the cliffs aren't scenery you can see through); out in the
+    // open it can swing well past the verges; in the last moments it eases back onto the road for the handoff
+    const ending = this.ride < 1.2;
+    const lim = t.wall[i0] ? hw - 2.5 : ending ? hw - 2 : hw + 6;
+    const want = this.rideLane + this.input.steer * RIDE_SWING * dt;
+    this.rideLane = Math.abs(want) <= lim ? want : this.rideLane + (Math.sign(want) * lim - this.rideLane) * Math.min(1, 6 * dt);
+    this.rideS = (this.rideS + (v * dt) / ds) % N;
+    const a = t.pointAt(i0, this.rideLane, _r), b = t.pointAt(i1, this.rideLane, _n);
+    const tx = a.x + (b.x - a.x) * u, tz = a.z + (b.z - a.z) * u;
+    // glide onto the line (a short, smooth lag also rounds off the hairpins)
+    const k = 1 - Math.exp(-11 * dt);
+    const nx = this.pos.x + (tx - this.pos.x) * k, nz = this.pos.z + (tz - this.pos.z) * k;
+    const vx = (nx - this.pos.x) / dt, vz = (nz - this.pos.z) / dt;
+    this.vel.set(vx, 0, vz);
+    this.pos.x = nx;
+    this.pos.z = nz;
+    if (vx * vx + vz * vz > 1) {
+      let dy = Math.atan2(vx, vz) - this.yaw;
+      dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+      const turn = dy * Math.min(1, 14 * dt);
+      this.yaw += turn;
+      this.yawRate = turn / dt;
+    }
+    // it swims through the dunes: straight up any rise, eases down into dips, never takes off
+    const g = this.groundAt(world, this.pos.x, this.pos.z);
+    this.pos.y = g > this.pos.y ? g : this.pos.y + (g - this.pos.y) * Math.min(1, 12 * dt);
+    this.vy = 0;
+    this.grounded = true;
+    this.airTime = 0;
+    this.surface = world.surfaceAt(this.pos.x, this.pos.z);
+  }
+
   step(dt: number, world: World) {
+    if (this.ride > 0) { this.rideStep(dt, world); return; }
+    this.rideS = -1;
     const inp = this.input;
     const ground = this.groundAt(world, this.pos.x, this.pos.z);
     this.surface = world.surfaceAt(this.pos.x, this.pos.z);
-    const riding = this.ride > 0;
-    if (riding) { this.stunned = 0; this.dehydrated = 0; }
-    const surf = riding ? RIDE_SURF : SURFACE[this.surface];
+    const surf = SURFACE[this.surface];
     const control = this.stunned > 0 || this.dehydrated > 0 ? 0 : 1;
     if (this.stunned > 0) this.stunned -= dt;
     if (this.dehydrated > 0) this.dehydrated -= dt;
@@ -232,7 +315,7 @@ export class Car {
     let vl = this.vel.x * _r.x + this.vel.z * _r.z;
 
     // Boost
-    const wantsBoost = inp.boost && this.spice > 0 && control > 0 && !riding;
+    const wantsBoost = inp.boost && this.spice > 0 && control > 0;
     this.boosting = wantsBoost || this.miniBoost > 0;
     if (wantsBoost) this.spice = Math.max(0, this.spice - (SPICE_BURN / this.k.boost) * dt);
     if (this.miniBoost > 0) this.miniBoost -= dt;
@@ -245,7 +328,7 @@ export class Car {
       // Engine / brake
       const throttle = inp.throttle * control;
       const brake = inp.brake * control;
-      const accel = (riding ? 34 : 24) * this.k.accel * (1 - Math.max(0, vf) / top) + (this.boosting ? 20 : 0);
+      const accel = 24 * this.k.accel * (1 - Math.max(0, vf) / top) + (this.boosting ? 20 : 0);
       if (throttle > 0) vf += throttle * Math.max(accel, this.boosting ? 6 : -10) * dt;
       if (vf > top) vf += (top - vf) * Math.min(1, 1.5 * dt); // ease down after boost
       if (brake > 0) {

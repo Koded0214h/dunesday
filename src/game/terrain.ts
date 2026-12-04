@@ -166,7 +166,11 @@ export function terrainMaterial(sunDir = new THREE.Vector3(-0.55, 0.32, 0.4).nor
       .replace('#include <normal_fragment_maps>', /* glsl */ `
         {
           vec3 wN = normalize((vec4(normal, 0.0) * viewMatrix).xyz);
+          #ifdef LOWQ
+          float fade = smoothstep(45.0, 6.0, dist); // phones: ripples close up only
+          #else
           float fade = smoothstep(90.0, 8.0, dist);
+          #endif
           float e = 0.06;
           vec2 g = vec2(0.0);
           // ripples (not on slip faces, road or rock)
@@ -176,10 +180,17 @@ export function terrainMaterial(sunDir = new THREE.Vector3(-0.55, 0.32, 0.4).nor
             g += vec2(ripple(P.xz + vec2(e, 0.0)) - r0, ripple(P.xz + vec2(0.0, e)) - r0) / e * rAmt * 0.12;
           }
           // coarse lumps everywhere, sharper cracks on rock
+          #ifdef LOWQ
+          float dAmt = smoothstep(55.0, 8.0, dist) * (0.4 + 0.6 * gRock); // phones: lumps near the car, mostly on rock
+          if (dAmt > 0.002) {
+          #else
           float dAmt = smoothstep(160.0, 10.0, dist);
+          {
+          #endif
           float e2 = 0.25;
           float d0 = fbm(P.xz * 0.7);
           g += vec2(fbm((P.xz + vec2(e2, 0.0)) * 0.7) - d0, fbm((P.xz + vec2(0.0, e2)) * 0.7) - d0) / e2 * dAmt * (0.05 + 0.25 * gRock);
+          }
           wN = normalize(wN - vec3(g.x, 0.0, g.y));
           normal = normalize((viewMatrix * vec4(wN, 0.0)).xyz);
         }
@@ -189,7 +200,11 @@ export function terrainMaterial(sunDir = new THREE.Vector3(-0.55, 0.32, 0.4).nor
           // glints: a few sand grains catch the sun
           vec2 cell = floor(P.xz * 22.0);
           float hc = hash12(cell);
+          #ifdef LOWQ
+          if (hc > 0.975 && dist < 22.0) {
+          #else
           if (hc > 0.975 && dist < 45.0) {
+          #endif
             vec3 gn = normalize(vec3(hash12(cell + 3.1) - 0.5, 0.9, hash12(cell + 7.7) - 0.5));
             vec3 V = normalize(cameraPosition - P);
             vec3 H = normalize(uSunDir + V);

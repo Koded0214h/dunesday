@@ -8,6 +8,8 @@ export interface TierSpec {
   /** Render resolution range (× CSS pixels, capped by the screen's own density). Auto mode moves within it. */
   maxRatio: number;
   minRatio: number;
+  /** Phones: their screens are 2-3× dense, so 1× looks soft. Auto mode starts here and backs off if the frame rate drops. */
+  touchRatio: [max: number, min: number];
   shadow: number; // shadow map size
   shadowExt: number; // metres of shadowed area around the action
   shadowRadius: number;
@@ -17,9 +19,9 @@ export interface TierSpec {
 }
 
 export const TIERS: Record<Tier, TierSpec> = {
-  low: { maxRatio: 1, minRatio: 0.6, shadow: 1024, shadowExt: 55, shadowRadius: 1, post: false, particles: 0.5 },
-  mid: { maxRatio: 1.25, minRatio: 0.75, shadow: 2048, shadowExt: 75, shadowRadius: 1.5, post: { samples: 2, bloomScale: 0.25 }, particles: 0.75 },
-  high: { maxRatio: 1.5, minRatio: 0.9, shadow: 4096, shadowExt: 95, shadowRadius: 2.5, post: { samples: 4, bloomScale: 0.5 }, particles: 1 },
+  low: { maxRatio: 1, minRatio: 0.6, touchRatio: [1.5, 0.8], shadow: 1024, shadowExt: 55, shadowRadius: 1, post: false, particles: 0.5 },
+  mid: { maxRatio: 1.25, minRatio: 0.75, touchRatio: [2, 1], shadow: 2048, shadowExt: 75, shadowRadius: 1.5, post: { samples: 2, bloomScale: 0.25 }, particles: 0.75 },
+  high: { maxRatio: 1.5, minRatio: 0.9, touchRatio: [2.25, 1.2], shadow: 4096, shadowExt: 95, shadowRadius: 2.5, post: { samples: 4, bloomScale: 0.5 }, particles: 1 },
 };
 
 const ORDER: Tier[] = ['low', 'mid', 'high'];

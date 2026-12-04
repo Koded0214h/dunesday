@@ -1,5 +1,6 @@
 import type { Track, RockZone } from './world';
 import type { Hero } from './heroes';
+import { loadBtnSize, sizePanelHtml, bindSizePanel, type BtnSize } from '../btnsize';
 
 const ord = (n: number) => (n === 1 ? 'ST' : n === 2 ? 'ND' : n === 3 ? 'RD' : 'TH');
 export const fmtTime = (s: number) => {
@@ -88,6 +89,7 @@ export class Hud {
     parent.innerHTML = `
       <canvas class="speedlines"></canvas>
       <div class="vignette"></div>
+      <div class="goedge"></div>
       <div class="panels"></div>
       <div class="hud hidden">
         <div class="tl">
@@ -140,10 +142,13 @@ export class Hud {
         <div class="tbtn steer" data-t="left">◀</div>
         <div class="tbtn steer" data-t="right">▶</div>
         <div class="tbtn tilt-toggle">TILT</div>
-        <div class="tright">
-          <div class="tbtn small" data-t="brake">BRAKE</div>
-          <div class="tbtn" data-t="drift">DRIFT</div>
-          <div class="tbtn boost" data-t="boost">BOOST</div>
+        <div class="twheel">
+          <div class="tbtn tw-big" data-t="boost"><b>BOOST</b></div>
+          <div class="tbtn tw-slot" data-t="brake"><i>■</i><b>BRAKE</b></div>
+          <div class="tbtn tw-slot" data-t="drift"><i>↯</i><b>DRIFT</b></div>
+          <div class="tbtn tw-slot tw-power" data-m="atk"><i>⚔</i><b class="tw-atk">ATTACK</b></div>
+          <div class="tbtn tw-slot tw-power" data-m="def"><i>🛡</i><b class="tw-def">DEFEND</b></div>
+          <div class="tbtn tw-slot tw-thump" data-m="thump"><i>⬇</i><b>THUMPER</b></div>
         </div>
       </div>
       <div class="menu">
@@ -176,7 +181,12 @@ export class Hud {
           <button class="driver ghost">DRIVER: <b class="driver-name"></b></button>
           <button class="go">START RACE</button>
         </div>
-        <button class="gfx ghost">GRAPHICS: <b class="gfx-name"></b></button>
+        <div class="app-btns">
+          <button class="gfx ghost">GRAPHICS: <b class="gfx-name"></b></button>
+          <button class="fs ghost" title="Full screen (F)">⛶ FULL SCREEN</button>
+          <button class="install ghost hidden">⤓ INSTALL APP</button>
+          <button class="btnsz ghost">BUTTON SIZE</button>
+        </div>
         <div class="waithost hidden">Waiting for the host to start…</div>
         <div class="help">
           <span><b>PHONE</b> scan the code · tilt or tap to steer</span>
@@ -208,6 +218,8 @@ export class Hud {
       </div>
       <div class="soundhint hidden">🔇 Click anywhere to turn on sound</div>
       <button class="mute" title="Sound">♪</button>
+      <button class="fsbtn" title="Full screen (F)">⛶</button>
+      <div class="sizer hidden"></div>
     `;
     const q = <T extends HTMLElement>(s: string) => parent.querySelector(s) as T;
     for (const [k, s] of Object.entries({
@@ -216,7 +228,7 @@ export class Hud {
       vignette: '.vignette', menu: '.menu', code: '.code', url: '.url', qr: '.qr img', results: '.results', armor: '.armor i', honour: '.honour i',
       plist: '.plist', pcount: '.pcount', waithost: '.waithost', waithost2: '.waithost2', joincode: '.joincode', joinbtn: '.joinbtn',
       ipnext: '.ipnext', panels: '.panels', soundhint: '.soundhint', tiltToggle: '.tilt-toggle', minimap: '.minimap',
-      driver: '.driver', driverName: '.driver-name', gfx: '.gfx', gfxName: '.gfx-name',
+      driver: '.driver', driverName: '.driver-name', gfx: '.gfx', gfxName: '.gfx-name', fs: '.fs', fsbtn: '.fsbtn', install: '.install',
       list: '.results ol', touch: '.touch', go: '.go', again: '.again', change: '.change', mute: '.mute', board: '.board',
       banner: '.banner', select: '.select', roster: '.roster', selName: '.sel-name', selTag: '.sel-tag', selClass: '.sel-class',
       selNum: '.sel-num', stats: '.stats', confirm: '.confirm', back: '.back', resFace: '.res-face', ticks: '.ticks',
@@ -242,6 +254,72 @@ export class Hud {
     this.el.back.addEventListener('click', () => this.onBack());
     const C = 2 * Math.PI * 84;
     this.el.gauge.style.strokeDasharray = `${C * 0.75} ${C}`;
+    // the thumb wheel's power buttons (phones playing on their own screen)
+    this.el.touch.querySelectorAll<HTMLElement>('[data-m]').forEach((b) => b.addEventListener('pointerdown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      b.classList.add('on');
+      navigator.vibrate?.(18);
+      this.onAbility(b.dataset.m as 'atk' | 'def' | 'thump');
+    }));
+    this.el.touch.querySelectorAll<HTMLElement>('[data-m]').forEach((b) => {
+      const off = () => b.classList.remove('on');
+      b.addEventListener('pointerup', off); b.addEventListener('pointercancel', off); b.addEventListener('pointerleave', off);
+    });
+    addEventListener('resize', () => requestAnimationFrame(() => this.layoutWheel()));
+    // button sizes: the panel opens over the lobby with the touch controls showing, so you see them change
+    const sizer = q<HTMLElement>('.sizer');
+    sizer.innerHTML = sizePanelHtml();
+    const close = () => {
+      sizer.classList.add('hidden');
+      this.root.classList.remove('sizing');
+      if (this.touchWasHidden) this.el.touch.classList.add('hidden');
+    };
+    const showSize = bindSizePanel(sizer, () => this.btn, (b) => { this.btn = b; this.layoutWheel(); }, close);
+    q<HTMLElement>('.btnsz').addEventListener('click', () => {
+      this.touchWasHidden = this.el.touch.classList.contains('hidden');
+      this.el.touch.classList.remove('hidden');
+      this.root.classList.add('sizing');
+      sizer.classList.remove('hidden');
+      showSize();
+      this.layoutWheel();
+    });
+  }
+  private btn: BtnSize = loadBtnSize();
+  private touchWasHidden = true;
+
+  /**
+   * Phones: BOOST under the right thumb in the corner, everything else (brake, drift, both powers, the
+   * thumper) on an arc around it, each one roll of the thumb away, so you never have to look down.
+   */
+  private safeProbe: HTMLDivElement | null = null;
+  layoutWheel() {
+    const wheel = this.el.touch.querySelector<HTMLElement>('.twheel');
+    if (!wheel || this.el.touch.classList.contains('hidden')) return;
+    const H = innerHeight, W = innerWidth;
+    const u = Math.min(H, W * 0.6) / 100;
+    const { all, big: bigK } = this.btn;
+    this.el.touch.style.setProperty('--ts', String(all)); // the steering pads follow the same size
+    const bigD = 31 * u * all * bigK, small = 15 * u * all;
+    const R = Math.max(bigD / 2 + 8.5 * u * all + small / 2, small * 1.95);
+    // safe-area insets (notch, home bar): CSS knows them, JS has to measure them
+    if (!this.safeProbe) {
+      this.safeProbe = document.createElement('div');
+      this.safeProbe.style.cssText = 'position:fixed;right:0;bottom:0;width:var(--safe-r);height:var(--safe-b);visibility:hidden;pointer-events:none';
+      this.root.appendChild(this.safeProbe);
+    }
+    const sr = this.safeProbe.offsetWidth, sb = this.safeProbe.offsetHeight;
+    const cx = W - sr - bigD / 2 - 3.5 * u, cy = H - sb - bigD / 2 - 2.5 * u;
+    const big = wheel.querySelector<HTMLElement>('.tw-big')!;
+    Object.assign(big.style, { left: `${cx - bigD / 2}px`, top: `${cy - bigD / 2}px`, width: `${bigD}px`, height: `${bigD}px` });
+    big.style.setProperty('--s', `${bigD}px`);
+    const slots = [...wheel.querySelectorAll<HTMLElement>('.tw-slot')];
+    const a0 = 192, a1 = 76;
+    slots.forEach((b, k) => {
+      const a = ((a0 + ((a1 - a0) * k) / (slots.length - 1)) * Math.PI) / 180;
+      const x = cx + Math.cos(a) * R, y = cy - Math.sin(a) * R;
+      Object.assign(b.style, { left: `${x - small / 2}px`, top: `${y - small / 2}px`, width: `${small}px`, height: `${small}px` });
+      b.style.setProperty('--s', `${small}px`);
+    });
   }
 
   get goButton() { return this.el.go; }
@@ -255,6 +333,20 @@ export class Hud {
   get tiltToggle() { return this.el.tiltToggle; }
   get driverButton() { return this.el.driver; }
   get gfxButton() { return this.el.gfx; }
+  get fullscreenButtons() { return [this.el.fs, this.el.fsbtn]; }
+  get installButton() { return this.el.install; }
+  /** A short explanation in a dismissable card (install steps and the like). */
+  info(title: string, text: string) {
+    const m = document.createElement('div');
+    m.className = 'modal';
+    m.innerHTML = `<div class="sheet"><h3></h3><p class="note"></p><button class="x ghost small" aria-label="Close">✕</button></div>`;
+    m.querySelector('h3')!.textContent = title;
+    m.querySelector('.note')!.textContent = text;
+    const close = () => m.remove();
+    m.addEventListener('pointerdown', (e) => { if (e.target === m) close(); });
+    m.querySelector('.x')!.addEventListener('click', close);
+    document.body.appendChild(m);
+  }
   /** Tapped ATTACK or DEFEND on the ability dial. */
   onAbility: (mode: 'atk' | 'def' | 'thump') => void = () => {};
   private abKey = '';
@@ -263,7 +355,7 @@ export class Hud {
    * The hero ability dial (left side): the ring fills as the charge builds; when it's full the
    * dial glows and both moves light up. While riding a worm it counts the ride down instead.
    */
-  setAbility(s: { icon: string; atk: string; def: string; charge: number; ready: boolean; active: boolean; ride: number; color: string; thumper?: boolean } | null) {
+  setAbility(s: { icon: string; atk: string; def: string; charge: number; ready: boolean; active: boolean; ride: number; color: string; thumper?: boolean; honour?: number } | null) {
     const el = this.root.querySelector<HTMLElement>('.ability');
     if (!el) return;
     el.classList.toggle('hidden', !s);
@@ -294,26 +386,45 @@ export class Hud {
     el.classList.toggle('riding', riding);
     el.classList.toggle('thumper', !!s.thumper);
     el.querySelector('.ab-state')!.textContent = riding ? 'RIDING' : s.ready ? 'READY' : `${Math.floor(s.charge * 100)}%`;
+    // the phone thumb wheel
+    const tw = this.el.touch;
+    tw.style.setProperty('--ab', s.color);
+    tw.style.setProperty('--k', String(Math.max(0, Math.min(1, s.charge))));
+    tw.style.setProperty('--hk', String(Math.max(0, Math.min(1, (s.honour ?? 0) / 100))));
+    tw.classList.toggle('ab-ready', s.ready && !riding);
+    tw.classList.toggle('ab-active', s.active && !riding);
+    tw.classList.toggle('ab-riding', riding);
+    tw.classList.toggle('ab-thumper', !!s.thumper);
+    if (key !== this.twKey) {
+      this.twKey = key;
+      tw.querySelector('.tw-atk')!.textContent = s.atk;
+      tw.querySelector('.tw-def')!.textContent = s.def;
+    }
   }
+  private twKey = '';
   /**
    * The Maker Trial overlay: a title, a hint, and (in the last moment) a ring closing on the target.
    * `ring` = how far the closing ring still is from the target (1 = just appeared, 0 = strike now).
    */
   private trialOn = false;
-  setTrial(s: { title: string; sub: string; ring: number | null; key: string; state?: 'ok' | 'bad' } | null) {
+  setTrial(s: { title: string; sub: string; ring: number | null; key: string; state?: 'ok' | 'bad' | 'go' } | null) {
     const el = this.root.querySelector<HTMLElement>('.trial');
     if (!el) return;
     this.trialOn = !!s;
+    this.root.classList.toggle('trial-on', !!s); // the section banner steps aside for the trial's own text
     el.classList.toggle('hidden', !s);
-    if (!s) return;
+    if (!s) { this.el.touch.classList.remove('hook'); this.root.classList.remove('trial-go'); return; }
+    this.root.classList.toggle('trial-go', s.state === 'go');
     el.querySelector('.tr-title')!.textContent = s.title;
     el.querySelector('.tr-sub')!.textContent = s.sub;
     el.querySelector('.tr-key')!.textContent = s.ring !== null || s.state ? s.key : '';
+    el.classList.toggle('go', s.state === 'go');
     const ring = el.querySelector<HTMLElement>('.tr-ring')!;
     ring.style.visibility = s.ring !== null || s.state ? 'visible' : 'hidden';
     ring.style.setProperty('--k', String(1 + 1.6 * Math.max(0, s.ring ?? 0)));
     el.classList.toggle('ok', s.state === 'ok');
     el.classList.toggle('bad', s.state === 'bad');
+    this.el.touch.classList.toggle('hook', s.state === 'go');
   }
   setGfx(label: string) { this.el.gfxName.textContent = label; }
   soundHint(v: boolean) { this.el.soundhint.classList.toggle('hidden', !v); }
@@ -321,7 +432,11 @@ export class Hud {
 
   showMenu(v: boolean) { this.el.menu.classList.toggle('hidden', !v); }
   showHud(v: boolean) { this.el.hud.classList.toggle('hidden', !v); if (!v) this.clearLines(); }
-  showTouch(v: boolean) { this.el.touch.classList.toggle('hidden', !v); }
+  showTouch(v: boolean) {
+    const was = !this.el.touch.classList.contains('hidden');
+    this.el.touch.classList.toggle('hidden', !v);
+    if (v && !was) this.layoutWheel();
+  }
   showSelect(v: boolean) { this.el.select.classList.toggle('hidden', !v); }
 
   setPairing(code: string, url: string, qrDataUrl: string, moreIps: boolean) {

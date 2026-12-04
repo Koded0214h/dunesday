@@ -203,6 +203,49 @@ A playable 3D desert kart racer runs in the browser. Your phone is the controlle
 - **Physics tweak:** the first contact on landing takes at most 2 m/s of upward speed (`car.ts`). It used to fling cars up to 18 m/s when they touched down onto higher ground, such as the far wall of the chasm.
 - Canyon wall ribbons now hug the inside of tight bends (curvature clamp + no noise), so they don't fold into shards.
 
+## 2h. Update (2026-12-04): phones, install, an unstoppable worm, long-range powers
+- **Phone controller: thumb wheel.** The powers and thumper used to sit in the middle dash, so you had to look down. Now
+  the right side is a wheel: NOS (GAS with auto gas off) big in the corner, then BRAKE, DRIFT, ATTACK, DEFEND and THUMPER on
+  an arc around it (laid out in JS from the column size: `layoutWheel()` in `controller.ts`). The power rims are the charge
+  dial and the thumper's rim is the honour bar. In the trial the power buttons turn gold and act as HOOK. Haptics fire for
+  power ready, full honour and the hook. The dash keeps the readouts and the lobby driver picker.
+- **Phone as its own screen (multiplayer phones):** the same wheel in the game HUD (`.twheel`, `Hud.layoutWheel()`), so
+  powers are under the thumb there too. The ability dial stays top-left as a readout.
+- **Worm ride:** 16 s (was 12) at 92 m/s (~330 km/h; a boosting car does ~55 m/s). `Car.rideStep()` runs the worm on a
+  rail along the course (its own speed `rideV`, lane `rideLane` steered by the rider, eased onto the line so hairpins
+  round off). It never takes off, ignores rocks and canyon walls, skips the chasm check, and never dismounts over the gap
+  or inside a rock. At the end it hands back pointed down the road at ≤54 m/s. No wormsign builds while riding.
+- **Wrecking (`wreck.ts`):** the worm's head smashes what it touches. Boulders, cairns, beacon masts and the crashed
+  thopters burst into tumbling debris, drop flat with the collider off (cars drive through the rubble), then rise back
+  out of the sand once no worm is within 45 m and nobody is parked on the spot. Scenery too big to hide (mesas, ruins)
+  throws rubble where the worm grinds through. It runs on every screen from the ride positions, so everyone sees it.
+- **Powers reach much further:** `pickAhead` looks down the road (not just in the headlights): missiles 450 m, shield
+  throws and stings ~420 m, the arrow 650 m. A locked shot follows the road (`aimPoint`) until it's within 75 m, then homes,
+  with a sharper last-30 m turn so it doesn't orbit the target. Flight time is set from the road distance. The toast names the target.
+- **Performance:** the terrain and the big merged rock meshes are split into tiles (`chunk.ts`), so the camera and the
+  shadow pass skip what they can't see. Boulders use a 320-triangle mesh below the high tier (1280 on high); cairn pebbles
+  80. Small car parts (<0.3 m) never cast shadows and drop out beyond 85 m. The shadow map renders once per frame
+  (every other frame on low). The showroom spotlight is removed from the scene outside driver select. The terrain shader
+  gets a `LOWQ` define on low (ripples and lumps only close up). Measured on a race frame at the low tier: ~2.1M
+  triangles / ~560 draw calls down to ~0.8M / ~390.
+- **Sharper phones:** the render resolution range has a phone setting (`touchRatio`): low 1.5×→0.8×, mid 2×→1×, high 2.25×→1.2×.
+- **Install + full screen (`pwa.ts`):** INSTALL APP (lobby) and INSTALL CONTROLLER APP (join screen) use the browser's
+  install prompt, or explain Add to Home Screen on iPhone, or explain the certificate problem. FULL SCREEN button, F key,
+  ⛶ in races (desktop), first tap on phones. The controller manifest has its own id/scope and PNG icons. The SW caches
+  both pages (cache v3). Installing needs a trusted HTTPS address: `npm run tunnel` (cloudflared quick tunnel).
+- **Not tested on real hardware yet:** install from a phone via the tunnel, the thumb wheel's feel, and frame rate on a mid-range Android.
+
+## 2i. Update (2026-12-04): button sizes, a Maker Trial you can't miss
+- **Button sizes (`btnsize.ts`):** two sliders, ALL BUTTONS 70-140 % and BIG BUTTON 75-130 %, saved per device and
+  shared by the controller (SIZE in its top bar; the right column widens and the steering wheel gives up room) and
+  the game's phone controls (BUTTON SIZE in the lobby, shown only on touch screens, with the controls previewed while you drag; the steering pads scale too).
+- **Maker Trial is now unmissable:** once the worm is within `GREEN_DIST` (50 m, `GREEN_TIME` ≈ 3.9 s after the
+  thumper) it goes GREEN everywhere: a green chevron, a pulsing ring and a pillar of light at its head, a green throat
+  glow, "RIDE IT!" with green rings on the HUD, green screen edges, and green RIDE buttons on the phone, plus a chime
+  and a buzz. Any tap then rides. Taps before green are ignored. If it arrives with no tap you're carried on anyway
+  (`AUTO_RIDE` 0.35 s after arrival). Rock or a knockout pauses its approach (`MakerTrials.hold`; it keeps animating)
+  instead of failing. The fail paths (fled / too early / too late) are gone.
+
 ## 3. Known edge cases (original list: most are fixed, see §2b; still open is marked ⏳)
 
 **Race / lap logic**

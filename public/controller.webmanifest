@@ -1,11 +1,19 @@
 {
+  "id": "/controller.html",
   "name": "Dunesday Controller",
   "short_name": "Dunes Pad",
+  "description": "Your phone as the Dunesday steering wheel: tilt, pedals and powers under your thumbs.",
   "start_url": "/controller.html",
-  "scope": "/",
+  "scope": "/controller",
   "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
   "orientation": "landscape",
   "background_color": "#140b06",
   "theme_color": "#1d130c",
-  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+  "categories": ["games"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
 }

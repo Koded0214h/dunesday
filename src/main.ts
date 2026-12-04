@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { Game, type LocalPlayer } from './game/game';
 import { Session, lanHosts } from './net';
 import { Account } from './account';
+import { registerSW, install, installHelp, installOffered, onInstallChange, isStandalone, toggleFullscreen, enterFullscreen, canFullscreen } from './pwa';
 
 // Collect runtime errors in the page (handy for headless debugging: ?debug)
 if (new URLSearchParams(location.search).has('debug')) {
@@ -45,16 +46,33 @@ const session = new Session('display', {
 });
 game.session = session;
 
-// ---- Installable app (PWA) + full screen on phones ---------------------------------
-// The service worker needs a trusted HTTPS address (not the dev server's self-signed one): it just fails quietly there.
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  addEventListener('load', () => { navigator.serviceWorker.register('/sw.js').catch(() => {}); });
+// ---- Installable app (PWA) + full screen ----------------------------------------------
+registerSW();
+document.body.classList.toggle('standalone', isStandalone());
+const syncFs = () => document.body.classList.toggle('fullscreen', !!document.fullscreenElement);
+document.addEventListener('fullscreenchange', syncFs);
+for (const b of hud.fullscreenButtons) {
+  b.classList.toggle('hidden', !canFullscreen() && !isStandalone());
+  b.addEventListener('click', () => void toggleFullscreen());
 }
-// Every phone goes full screen on its first tap (joined phones never see START, so don't wait for it).
+addEventListener('keydown', (e) => {
+  if (e.code === 'KeyF' && !e.repeat && !(e.target as HTMLElement | null)?.closest('input, textarea')) void toggleFullscreen();
+});
+const installBtn = hud.installButton;
+const syncInstall = () => installBtn.classList.toggle('hidden', !installOffered());
+onInstallChange(syncInstall);
+syncInstall();
+installBtn.addEventListener('click', async () => {
+  const r = await install();
+  if (r === 'installed') { hud.toast('Installed: open Dunesday from your home screen', 'good'); return; }
+  if (r === 'dismissed') return;
+  hud.info('Install Dunesday', installHelp[r]);
+});
+// Every phone goes full screen (and landscape) on its first tap: joined phones never see START, so don't wait for it.
 if (game.isTouch) {
   addEventListener('pointerup', (e) => {
-    if ((e.target as HTMLElement | null)?.closest('input, textarea, .modal')) return; // don't fight the keyboard
-    game.mobileFullscreen();
+    if ((e.target as HTMLElement | null)?.closest('input, textarea, .modal, .install')) return; // don't fight the keyboard
+    if (!document.fullscreenElement) void enterFullscreen(true);
   });
 }
 

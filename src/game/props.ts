@@ -4,6 +4,7 @@ import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferG
 import { GLSL_NOISE, GLSL_ROCK } from './terrain';
 import { mulberry32, type World, type Collider, SECTIONS } from './world';
 import { buildFremen } from './heroes';
+import { instanceShow, ROCK_TINT } from './wreck';
 
 const noise3 = createNoise3D(mulberry32(404));
 const fbm3 = (x: number, y: number, z: number) =>
@@ -199,8 +200,9 @@ function sculptTube(curve: THREE.Curve<THREE.Vector3>, segs: number, radial: num
   return geo;
 }
 
-function boulderGeometry(seed: number) {
-  let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1, 3);
+/** `detail` 3 = 1280 triangles (close-up hero rocks), 2 = 320, 1 = 80 (pebbles). */
+function boulderGeometry(seed: number, detail = 3) {
+  let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1, detail);
   g = mergeVertices(g);
   const pos = g.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
@@ -286,8 +288,14 @@ export function archGeometry(span: number, height: number, thick: number, seed: 
 // The whole environment around the track
 // ---------------------------------------------------------------------------
 
+/** Something a ridden worm knocks flat (it rises back out of the sand afterwards). */
+export interface Smashable { c: Collider; show: (k: number) => void; tint?: THREE.Color }
+
 export interface Decor {
   colliders: Collider[];
+  smashables: Smashable[];
+  /** High graphics tier: the detailed boulders; lower tiers a lighter version (same shapes). */
+  setDetail(high: boolean): void;
   startLights: THREE.MeshStandardMaterial[];
   boostPadMat: THREE.ShaderMaterial;
   geyserVents: THREE.MeshStandardMaterial[];
@@ -302,6 +310,9 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
   const t = world.track;
   const rng = mulberry32(42);
   const colliders: Collider[] = [];
+  const smashables: Smashable[] = [];
+  let boulders: THREE.InstancedMesh | null = null;
+  let boulderHi: THREE.BufferGeometry | null = null, boulderLo: THREE.BufferGeometry | null = null;
   const rockGeos = new Map<number, THREE.BufferGeometry[]>(); // style → pieces to merge
   const addRock = (geo: THREE.BufferGeometry, style: number, m: THREE.Matrix4) => {
     geo.applyMatrix4(m);
@@ -523,15 +534,18 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
 
   // --- Boulders (instanced): rock sections get piles, the erg gets a scattering
   {
-    const geo = boulderGeometry(3);
+    const geo = boulderGeometry(3, 2);
+    boulderHi = boulderGeometry(3, 3);
+    boulderLo = geo;
     const ms: THREE.Matrix4[] = [];
+    const solid: [Collider, number][] = [];
     const add = (x: number, z: number, s: number, collide: boolean) => {
       ms.push(new THREE.Matrix4().compose(
         new THREE.Vector3(x, ground(x, z) - s * 0.2, z),
         new THREE.Quaternion().setFromEuler(new THREE.Euler(rng() * 0.5, rng() * 6.28, rng() * 0.5)),
         new THREE.Vector3(s * (0.8 + rng() * 0.6), s * (0.6 + rng() * 0.6), s * (0.8 + rng() * 0.6)),
       ));
-      if (collide && s > 1.2) colliders.push({ x, z, r: s * 0.85 });
+      if (collide && s > 1.2) { const c = { x, z, r: s * 0.85 }; colliders.push(c); solid.push([c, ms.length - 1]); }
     };
     for (let i = 0; i < t.N; i += 2) {
       const sec = t.section[i];
@@ -567,6 +581,8 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
     const inst = new THREE.InstancedMesh(geo, rockMaterial(2), ms.length);
     ms.forEach((m, k) => inst.setMatrixAt(k, m));
     scene.add(shadowed(inst));
+    boulders = inst;
+    for (const [c, k] of solid) smashables.push({ c, show: instanceShow(inst, k), tint: ROCK_TINT });
   }
 
   // --- The Broken Land: the rusted ribs of a wrecked spice harvester across the route
@@ -772,16 +788,18 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
 
   // --- Waymarkers: Fremen cairns on the outside of bends, beacon masts along the route
   {
-    const stone = boulderGeometry(11);
+    const stone = boulderGeometry(11, 1); // fist-sized stones: a few dozen triangles is plenty
     const stones: THREE.Matrix4[] = [];
     const cloth: THREE.Matrix4[] = [];
     const sticks: THREE.Matrix4[] = [];
+    const cairns: [Collider, number, number][] = []; // collider, first stone, stick/cloth index
     for (let i = 0; i < t.N; i += 13) {
       if (t.wall[i]) continue;
       const b = t.bank[i];
       const side = Math.abs(b) > 0.05 ? Math.sign(b) : (Math.floor(i / 13) % 2 ? 1 : -1);
       const p = t.pointAt(i, side * (t.halfW[i] + 3 + rng() * 2));
       let y = ground(p.x, p.z) - 0.2;
+      const first = stones.length;
       for (let k = 0; k < 4; k++) {
         const s = 0.7 - k * 0.13;
         stones.push(new THREE.Matrix4().compose(new THREE.Vector3(p.x + (rng() - 0.5) * 0.2, y + s * 0.45, p.z + (rng() - 0.5) * 0.2),
@@ -791,7 +809,9 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
       const yaw = t.yawAt(i) + Math.PI / 2;
       sticks.push(yawM(p.x, y - 0.2, p.z, yaw));
       cloth.push(yawM(p.x, y - 0.2, p.z, yaw));
-      colliders.push({ x: p.x, z: p.z, r: 0.9 });
+      const c = { x: p.x, z: p.z, r: 0.9 };
+      colliders.push(c);
+      cairns.push([c, first, sticks.length - 1]);
     }
     const sm = new THREE.InstancedMesh(stone, rockMaterial(3), stones.length);
     stones.forEach((m, k) => sm.setMatrixAt(k, m));
@@ -813,10 +833,15 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
     const tones = ['#3b4f8c', '#7a2e22', '#2f5a4e', '#8a6a3a'].map((c) => new THREE.Color(c));
     cloth.forEach((m, k) => { cm.setMatrixAt(k, m); cm.setColorAt(k, tones[k % tones.length]); });
     scene.add(shadowed(sm), shadowed(stm), shadowed(cm));
+    for (const [c, first, j] of cairns) {
+      const parts = [0, 1, 2, 3].map((k) => instanceShow(sm, first + k)).concat(instanceShow(stm, j), instanceShow(cm, j));
+      smashables.push({ c, show: (k) => parts.forEach((f) => f(k)), tint: ROCK_TINT });
+    }
 
     // beacon masts: thin poles with a slow amber blink, used by spice crews to mark the route
     const mastGeo = new THREE.CylinderGeometry(0.07, 0.12, 6, 6); mastGeo.translate(0, 3, 0);
     const masts: THREE.Matrix4[] = [];
+    const mastCols: Collider[] = [];
     const lampM = new THREE.MeshStandardMaterial({ color: '#000', emissive: '#ffae3a', emissiveIntensity: 3 });
     flicker.push({ m: lampM, base: 3, ph: 0, blink: true });
     for (let i = 6; i < t.N; i += 37) {
@@ -824,13 +849,17 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
       const side = Math.floor(i / 37) % 2 ? 1 : -1;
       const p = t.pointAt(i, side * (t.halfW[i] + 7));
       masts.push(yawM(p.x, ground(p.x, p.z), p.z, 0));
-      colliders.push({ x: p.x, z: p.z, r: 0.6 });
+      const c = { x: p.x, z: p.z, r: 0.6 };
+      colliders.push(c);
+      mastCols.push(c);
     }
     const mm = new THREE.InstancedMesh(mastGeo, pbr('#2a2826', 0.5, 0.7), masts.length);
     const lamp = new THREE.SphereGeometry(0.22, 10, 8); lamp.translate(0, 6.1, 0);
     const lm = new THREE.InstancedMesh(lamp, lampM, masts.length);
     masts.forEach((m, k) => { mm.setMatrixAt(k, m); lm.setMatrixAt(k, m); });
     scene.add(shadowed(mm), lm);
+    const METAL = new THREE.Color('#3a3430');
+    mastCols.forEach((c, k) => { const a = instanceShow(mm, k), b = instanceShow(lm, k); smashables.push({ c, show: (v) => { a(v); b(v); }, tint: METAL }); });
   }
 
   // --- Spice seams: veins of raw melange glowing in the sand (drive through for a rush)
@@ -903,7 +932,11 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
   scene.add(arrows.mesh);
 
   return {
-    colliders, startLights, boostPadMat, geyserVents, geyserMounds,
+    colliders, smashables, startLights, boostPadMat, geyserVents, geyserMounds,
+    setDetail(high: boolean) {
+      const g = high ? boulderHi : boulderLo;
+      if (boulders && g && boulders.geometry !== g) boulders.geometry = g;
+    },
     update(time: number) {
       boostPadMat.uniforms.uTime.value = time;
       arrows.time.value = time;
