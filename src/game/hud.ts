@@ -2,6 +2,7 @@ import type { AudioMix } from './audio';
 import { TIER_NAME, formatPrice, type Tier as HeroTier } from '../shared/catalog';
 import type { Track, RockZone } from './world';
 import type { Hero } from './heroes';
+import { ABILITIES } from './abilities';
 import { MAP } from './maps';
 
 const W = MAP.words;
@@ -206,6 +207,8 @@ export class Hud {
           <b class="rk-title">FINDING AN OPPONENT</b>
           <span class="rk-sub">Another signed-in racer will be matched with you</span>
           <div class="rk-dots"><i></i><i></i><i></i></div>
+          <button class="rk-padbtn ghost small">📱 STEER WITH YOUR PHONE</button>
+          <div class="rk-pad hidden"><img alt="QR code: use your phone as this screen's controller" /><span>Scan with your phone — it becomes the controller, this screen stays the view. One phone per screen.</span></div>
           <button class="rk-leave ghost small">CANCEL</button>
         </section>
         <footer class="m-foot">
@@ -232,6 +235,7 @@ export class Hud {
           <div class="sel-tag"></div>
           <div class="sel-class"></div>
           <div class="stats"></div>
+          <div class="sel-powers" aria-label="Powers"></div>
           <div class="sel-tier"></div>
           <div class="sel-actions"><button class="confirm">LOCK IN</button><button class="trybtn hidden">TRY FREE · 1 RACE</button></div>
           <div class="sel-hint">◀ ▶ tilt or arrows to choose · ENTER to lock in</div>
@@ -570,9 +574,27 @@ export class Hud {
     if (state.sub !== undefined) (card.querySelector('.rk-sub') as HTMLElement).textContent = state.sub;
     if (state.leave) (card.querySelector('.rk-leave') as HTMLElement).textContent = state.leave;
   }
+  /** Ranked: the QR that turns a phone into this screen's controller (and whether one is connected). */
+  setRankedPad(qrDataUrl: string | null, connected: boolean) {
+    const card = this.el.menu.querySelector('.m-ranked') as HTMLElement;
+    const btn = card.querySelector('.rk-padbtn') as HTMLButtonElement, box = card.querySelector('.rk-pad') as HTMLElement;
+    btn.classList.toggle('hidden', !qrDataUrl);
+    btn.textContent = connected ? '📱 PHONE CONNECTED ✓' : box.classList.contains('hidden') ? '📱 STEER WITH YOUR PHONE' : 'HIDE CODE';
+    btn.classList.toggle('on', connected);
+    if (qrDataUrl) (box.querySelector('img') as HTMLImageElement).src = qrDataUrl;
+    if (connected || !qrDataUrl) box.classList.add('hidden');
+  }
+
   onRankedButtons(join: () => void, leave: () => void) {
     this.el.menu.querySelector('.rankedbtn')!.addEventListener('click', join);
     this.el.menu.querySelector('.rk-leave')!.addEventListener('click', leave);
+    const card = this.el.menu.querySelector('.m-ranked') as HTMLElement;
+    card.querySelector('.rk-padbtn')!.addEventListener('click', () => {
+      const box = card.querySelector('.rk-pad') as HTMLElement, btn = card.querySelector('.rk-padbtn') as HTMLElement;
+      if (btn.classList.contains('on')) return;
+      box.classList.toggle('hidden');
+      btn.textContent = box.classList.contains('hidden') ? '📱 STEER WITH YOUR PHONE' : 'HIDE CODE';
+    });
   }
   setBots(on: boolean, canChange: boolean) {
     const b = this.el.menu.querySelector('.botsbtn') as HTMLButtonElement;
@@ -655,6 +677,11 @@ export class Hud {
     this.el.selNum.textContent = `#${h.livery.number}`;
     this.el.stats.innerHTML = STAT_NAMES.map(([k, n]) => `
       <div class="stat"><span>${n}</span><div class="pips">${Array.from({ length: 5 }, (_, j) => `<i class="${j < h.stats[k] ? 'f' : ''}"></i>`).join('')}</div></div>`).join('');
+    // the two powers: what you're getting (or paying for)
+    const ab = ABILITIES[h.id];
+    const pw = this.el.select.querySelector('.sel-powers') as HTMLElement;
+    pw.innerHTML = ab ? ([['atk', '⚔', 'ATTACK', 'Q'], ['def', '🛡', 'DEFEND', 'E']] as const).map(([k, ico, kind, key]) => `
+      <div class="pw pw-${k}"><span class="pw-ico" aria-hidden="true">${ico}</span><div><b>${escapeHtml(ab[k].name)}<em>${kind} · ${key}</em></b><span>${escapeHtml(ab[k].blurb)}</span></div></div>`).join('') : '';
     const nm = this.el.selName;
     nm.classList.remove('in'); void nm.offsetWidth; nm.classList.add('in');
   }

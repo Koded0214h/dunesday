@@ -1,3 +1,4 @@
+import { createReferee } from './referee.ts';
 import { WebSocketServer, WebSocket } from 'ws';
 import os from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -63,6 +64,8 @@ export function createRelay(deps: RelayDeps = {}) {
   const rooms = new Map<string, Room>();
   /** ranked session code → the two accounts in it (kept a while after the session ends) */
   const rankedPairs = new Map<string, { users: [number, number]; at: number }>();
+  /** Watches ranked races (speed, teleports, lap times, who finished first). */
+  const referee = createReferee();
   const newRoom = (code: string, mode: Room['mode']): Room => {
     const r: Room = { code, members: new Map(), leader: null, tokens: new Map(), mode, users: new Map(), matched: false };
     rooms.set(code, r);
@@ -135,9 +138,20 @@ export function createRelay(deps: RelayDeps = {}) {
       room = waiting ?? newRoom(genCode(), 'ranked');
       code = room.code;
     } else if (room?.mode === 'ranked') {
-      // a ranked session only takes back its own two screens (a reload), never a third, never a phone
+      // a ranked session only takes back its own two screens (a reload), never a third screen.
+      // A phone may steer a screen's one car (phone as controller, laptop as the view): one phone per screen,
+      // attached to a screen that's in the match. It never adds a car.
       const back = tok ? room.tokens.get(tok) : undefined;
-      if (role === 'pad' || !back || !room.members.has(back)) { refuse(ws, role === 'pad' ? 'Ranked games are one player per screen — no controllers' : 'That game is a ranked match', 'full'); return; }
+      if (role === 'pad') {
+        const own = back !== undefined && room.members.get(back)?.kind === 'pad'; // the same phone reconnecting
+        const d = Number(url.searchParams.get('d') || 0);
+        const screen = room.members.get(d);
+        const taken = [...room.members.values()].some((m) => m.kind === 'pad' && m.parent === d && m.ws && m.tok !== tok);
+        if (!own && (!screen || screen.kind !== 'display' || taken)) {
+          refuse(ws, taken ? 'This screen already has a controller' : 'Scan the code on your ranked screen to steer it', 'full');
+          return;
+        }
+      } else if (!back || !room.members.has(back)) { refuse(ws, 'That game is a ranked match', 'full'); return; }
     }
 
     if (!room) {
@@ -222,6 +236,7 @@ export function createRelay(deps: RelayDeps = {}) {
       if (typeof env.ping === 'number') { send(self, { t: 'pong', c: env.ping, s: Date.now() }); return; }
       if (env.hold === true) { self.holdUntil = Date.now() + 30000; return; }
       if (env.m === undefined) return;
+      if (r.mode === 'ranked' && self.kind === 'display') referee.observe(r.code, self.id, r.users.get(self.id), env.m);
       const out = JSON.stringify({ t: 'm', from: self.id, m: env.m });
       const to = env.to ?? (self.kind === 'pad' ? 'parent' : 'displays');
       if (to === 'parent') send(self.parent !== null ? r.members.get(self.parent) : undefined, out);
@@ -313,7 +328,10 @@ export function createRelay(deps: RelayDeps = {}) {
     if (!p || Date.now() - p.at > RANKED_MEMORY_MS) return null;
     return p.users[0] === userId ? p.users[1] : p.users[1] === userId ? p.users[0] : null;
   };
-  setInterval(() => { for (const [k, p] of rankedPairs) if (Date.now() - p.at > RANKED_MEMORY_MS) rankedPairs.delete(k); }, 600000).unref();
+  setInterval(() => { for (const [k, p] of rankedPairs) if (Date.now() - p.at > RANKED_MEMORY_MS) { rankedPairs.delete(k); referee.forget(k); } }, 600000).unref();
 
-  return { attach, lanHandler, roomsHandler, stats, rankedOpponent };
+  /** The referee's view of a ranked result (void if the race broke the rules or the places disagree with the finish). */
+  const rankedVerdict = (code: string, raceKey: string, userId: number, place: number) => referee.verdict(code, raceKey, userId, place);
+
+  return { attach, lanHandler, roomsHandler, stats, rankedOpponent, rankedVerdict };
 }

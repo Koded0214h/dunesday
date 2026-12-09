@@ -945,3 +945,56 @@ body.fullscreen .fsbtn, body.standalone .fsbtn, body.standalone .fs, body.standa
 /* everyone's points: other players' in a softer tone than mine */
 .results li:not(.me) .sc { opacity: .75; }
 @media (max-width: 600px) and (orientation: portrait) { #ui:has(> .hud:not(.hidden):not(.split)) .netping { top: calc(204px + var(--safe-t, 0px)); right: calc(62px + var(--safe-r, 0px)); font-size: 10px; padding: 3px 8px; } }
+/* ranked: phone as this screen's controller */
+#ui .menu .rk-padbtn.on { color: #7dffb0; border-color: #7dffb0; cursor: default; }
+#ui .menu .rk-padbtn.hidden { display: none; }
+#ui .menu .rk-pad { display: flex; align-items: center; gap: 12px; text-align: left; max-width: 340px; }
+#ui .menu .rk-pad.hidden { display: none; }
+#ui .menu .rk-pad img { width: 110px; height: 110px; border-radius: 6px; flex: none; }
+#ui .menu .rk-pad span { font: 11px/1.45 var(--hud); letter-spacing: .04em; opacity: .85; }
+@media (max-height: 560px) { #ui .menu .rk-pad img { width: 84px; height: 84px; } }
+/* driver select: the driver's two powers */
+.sel-powers { display: grid; gap: 6px; margin: 0 0 14px; max-width: 460px; }
+.sel-powers:empty { display: none; }
+.sel-powers .pw { display: grid; grid-template-columns: 30px 1fr; gap: 10px; align-items: start; padding: 7px 10px; border-radius: 8px;
+  background: rgba(10,6,3,.55); border-left: 3px solid var(--b, #ff9b3c); }
+.sel-powers .pw-def { border-left-color: var(--a, #4fd2ff); }
+.sel-powers .pw-ico { font-size: 18px; line-height: 1.3; text-align: center; }
+.sel-powers b { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; font: 600 13px var(--hud); letter-spacing: .1em; color: #fff; }
+.sel-powers em { font-style: normal; font-size: 9px; letter-spacing: .18em; opacity: .6; }
+.sel-powers .pw span:not(.pw-ico) { display: block; margin-top: 2px; font: 12px/1.35 var(--hud); letter-spacing: .02em; opacity: .8; }
+@media (max-height: 780px) {
+  .sel-info { top: 9%; } .sel-powers { margin-bottom: 10px; gap: 4px; } .sel-powers .pw { padding: 5px 9px; }
+  .sel-powers .pw span:not(.pw-ico) { font-size: 11px; }
+}
+@media (max-height: 560px) { .sel-powers .pw span:not(.pw-ico) { display: none; } .sel-powers b { font-size: 11px; } .sel-powers .pw-ico { font-size: 14px; } }
+/* landscape phones: powers under the stats, names only */
+@media (max-height: 520px) and (orientation: landscape) {
+  .sel-info { grid-template-areas: "num stats" "name stats" "tag powers" "class confirm"; }
+  .sel-powers { grid-area: powers; margin: 4px 0 0; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .sel-powers .pw { padding: 3px 6px; grid-template-columns: 16px 1fr; gap: 4px; }
+  .sel-powers b { font-size: 9px; letter-spacing: .06em; } .sel-powers em { display: none; }
+}
+/* driver select: UNLOCK and TRY FREE stay on one row, clear of the driver cards */
+@media (max-height: 780px) and (min-width: 900px) {
+  .sel-info { width: min(640px, 52vw); }
+  .sel-actions { flex-wrap: nowrap; }
+  .sel-actions .confirm { font-size: 18px; padding: 11px 26px; white-space: nowrap; }
+  .sel-actions .trybtn { font-size: 13px; padding: 11px 16px; white-space: nowrap; }
+  .sel-name { font-size: clamp(30px, 4.4vw, 56px); }
+}
+@media (max-width: 600px) and (orientation: portrait) {
+  .sel-actions { flex-wrap: nowrap; gap: 8px; }
+  .sel-actions .confirm { font-size: 14px; padding: 12px 14px; letter-spacing: .04em; flex: 1 1 auto; }
+  .sel-actions .trybtn { font-size: 11px; padding: 12px 10px; flex: none; }
+  .sel-hint { display: none; }
+  .sel-powers .pw span:not(.pw-ico) { font-size: 11px; }
+}
+/* friends card: room to breathe inside the border */
+#ui .menu .m-friends { padding: 20px 22px 22px; gap: 12px; }
+@media (max-width: 600px) { #ui .menu .m-friends { padding: 18px 18px 20px; } }
+@media (max-height: 520px) and (orientation: landscape) { #ui .menu .m-friends { padding: 12px 14px; gap: 6px; } }
+#ui .menu .m-friends { grid-template-columns: minmax(0, 1fr); }
+#ui .menu .m-friends > * { min-width: 0; }
+#ui .menu .m-friends .pm { min-width: 0; }
+#ui .menu .m-friends .pm span { white-space: normal; }

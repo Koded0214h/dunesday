@@ -138,6 +138,11 @@ async function refreshPairing() {
     : `${location.protocol}//${host}/?join=${session.room}`;
   const qr = await QRCode.toDataURL(url, { margin: 1, width: 300, color: { dark: '#1d130c', light: '#ffffff' } });
   hud.setPairing(session.room, url, qr, hosts.length > 1);
+  // ranked: a phone may steer this screen's one car (not on a phone/tablet — that IS the controller)
+  if (game.ranked && !game.isTouch) {
+    const padUrl = `${location.protocol}//${host}/controller.html?room=${session.room}&d=${session.id}`;
+    hud.setRankedPad(padUrl === url ? qr : await QRCode.toDataURL(padUrl, { margin: 1, width: 300, color: { dark: '#1d130c', light: '#ffffff' } }), session.padsOf(session.id).some((p) => p.online));
+  } else hud.setRankedPad(null, false);
   // results screen: always the "join this session" link (the lobby's may be the phone-controller one)
   const joinUrl = `${location.protocol}//${host}/?join=${session.room}`;
   hud.setResultsJoin(session.room, joinUrl, joinUrl === url ? qr : await QRCode.toDataURL(joinUrl, { margin: 1, width: 300, color: { dark: '#1d130c', light: '#ffffff' } }));
@@ -183,6 +188,7 @@ session
       }
       if (m.kind === 'pad' && !m.online) { knownPads.delete(m.id); game.input.dropPad(m.id); }
     }
+    if (game.ranked) void refreshPairing(); // ranked card: "phone connected" when one attaches
     game.onSessionMembers();
     refreshLobby();
   })

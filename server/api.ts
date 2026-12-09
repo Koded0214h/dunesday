@@ -98,6 +98,7 @@ export function createApi(env: ApiEnv) {
   const me = (u: User) => ({ user: { id: u.id, username: u.username }, unlocks: unlocksOf(db, u.id) });
   /** Set by the relay: who this account was matched against in a ranked session (null = not in one). */
   let rankedOpponent: (room: string, userId: number) => number | null = () => null;
+  let rankedVerdict: (room: string, raceKey: string, userId: number, place: number) => { ok: boolean; why?: string } = () => ({ ok: true });
 
   async function route(req: IncomingMessage, res: ServerResponse, path: string) {
     const method = req.method ?? 'GET';
@@ -177,8 +178,12 @@ export function createApi(env: ApiEnv) {
       // ranked: the relay vouches for who was in the session; the race key must belong to it
       const room = (body.ranked as { room?: unknown } | undefined)?.room;
       // ranked counts only with a driver this account owns (trials and edited clients race for fun, not rating)
-      const opp = typeof room === 'string' && m.raceKey.startsWith(`${room}:`) && mayRace(db, u.id, m.hero) ? rankedOpponent(room, u.id) : null;
-      return send(res, 200, recordMatch(db, u.id, m, opp));
+      const claimed = typeof room === 'string' && m.raceKey.startsWith(`${room}:`);
+      // and the relay watched the race: a void one (speed/teleport/lap hacks, or places that contradict the finish) counts for nobody
+      const v = claimed ? rankedVerdict(room, m.raceKey, u.id, m.place) : { ok: true };
+      if (!v.ok) console.warn(`[ranked] ${u.username} ${m.raceKey} void: ${v.why}`);
+      const opp = claimed && v.ok && mayRace(db, u.id, m.hero) ? rankedOpponent(room, u.id) : null;
+      return send(res, 200, { ...recordMatch(db, u.id, m, opp), ...(v.ok ? {} : { void: true }) });
     }
     if (method === 'GET' && path === '/leaderboard') return send(res, 200, leaderboard(db));
     if (method === 'GET' && path === '/profile') return send(res, 200, profileOf(db, needUser().id));
@@ -202,7 +207,7 @@ export function createApi(env: ApiEnv) {
   };
   /** The signed-in account of a request (the relay reads it from the WebSocket upgrade). */
   const whoIs = (req: IncomingMessage) => userForSession(db, cookies(req)[COOKIE]);
-  const setRankedLookup = (f: typeof rankedOpponent) => { rankedOpponent = f; };
+  const setRankedLookup = (f: typeof rankedOpponent, g?: typeof rankedVerdict) => { rankedOpponent = f; if (g) rankedVerdict = g; };
   return { handler, db, payments: bachs, whoIs, setRankedLookup };
 }
 
@@ -232,6 +237,6 @@ export function serverPlugin(env: ApiEnv): Plugin {
 export function wire(env: ApiEnv) {
   const api = createApi(env);
   const relay = createRelay({ whoIs: api.whoIs });
-  api.setRankedLookup(relay.rankedOpponent);
+  api.setRankedLookup(relay.rankedOpponent, relay.rankedVerdict);
   return { api, relay };
 }

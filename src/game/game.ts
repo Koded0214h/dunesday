@@ -366,12 +366,32 @@ export class Game {
   /** Render resolution range for this tier on this device. */
   private ratioRange(tier: Tier): [number, number] {
     const spec = TIERS[tier];
-    return this.isTouch ? spec.touchRatio : [spec.maxRatio, spec.minRatio];
+    const r: [number, number] = this.isTouch ? [...spec.touchRatio] : [spec.maxRatio, spec.minRatio];
+    if (this.lite) { r[0] = Math.min(r[0], 0.85); r[1] = 0.5; } // the floor for weak machines
+    return r;
+  }
+
+  /**
+   * Below "low": a weak laptop (4 GB, old integrated graphics) still under 30 fps at the low tier.
+   * Smaller, rarer shadows, fewer particles, lower resolution — the race stays smooth, it just looks plainer.
+   */
+  private lite = false;
+  private applyLite() {
+    this.lite = true;
+    this.env.setShadows(512, 45, 1);
+    this.fx.density = 0.25;
+    if (this.wrecker) this.wrecker.density = 0.25;
+    this.ratio = Math.min(this.ratio, 0.75);
+    this.fpsSettle = 3;
+    this.slowWindows = 0;
+    this.resize();
+    this.hud.setGfx('AUTO · LITE');
   }
 
   private applyTier(tier: Tier) {
     const spec = TIERS[tier];
     this.tier = tier;
+    if (this.gfxPref !== 'auto') this.lite = false; // a chosen tier is exactly that tier
     this.dune?.setLowDetail(tier === 'low');
     this.decor.setDetail(tier === 'high');
     // phones: a lighter terrain shader (ripples and lumps only close up)
@@ -419,6 +439,9 @@ export class Game {
       this.resize();
     } else if (fps < 30 && this.tier !== 'low') {
       if (++this.slowWindows >= 2) { this.autoTier = lowerTier(this.tier); this.applyTier(this.autoTier); }
+      return;
+    } else if (fps < 30 && !this.lite) {
+      if (++this.slowWindows >= 2) this.applyLite();
       return;
     }
     this.slowWindows = 0;
@@ -798,9 +821,10 @@ export class Game {
   refreshLocalPlayers() {
     if (this.phase !== 'lobby' && this.phase !== 'results') { this.rebindPads(); return; } // keep players fixed mid-race
     const pads = this.session?.open ? this.session.padsOf(this.session.id).slice(0, MAX_LOCAL) : [];
-    if (this.ranked) pads.length = 0; // ranked: one player per screen, on the screen itself
+    // ranked: one player per screen — a phone may steer it, but it's still the screen's (account's) one car
+    if (this.ranked) pads.length = Math.min(pads.length, 1);
     const want: { source: InputSource; name: string }[] = pads.length
-      ? pads.map((p, k) => ({ source: { type: 'pad', id: p.id } as InputSource, name: p.name || `Phone ${k + 1}` }))
+      ? pads.map((p, k) => ({ source: { type: 'pad', id: p.id } as InputSource, name: this.ranked ? this.localName() : p.name || `Phone ${k + 1}` }))
       : [{ source: { type: 'local' }, name: this.localName() }];
     const same = want.length === this.locals.length && want.every((w, i) => {
       const l = this.locals[i];
@@ -3041,12 +3065,12 @@ export class Game {
     const H = innerHeight;
     // shadows: drawn once per frame however many players share the screen; on the low tier every other frame
     r.shadowMap.autoUpdate = false;
-    r.shadowMap.needsUpdate = this.tier !== 'low' || (this.frameNo++ & 1) === 0;
+    r.shadowMap.needsUpdate = this.tier !== 'low' || (this.frameNo++ & (this.lite ? 3 : 1)) === 0;
     // far-off cars skip their small parts; labels fade out on cars right beside you (they'd fill a phone screen)
     for (const c of this.cars) {
       let d2 = Infinity;
       for (const lp of this.locals) d2 = Math.min(d2, lp.cam.cam.position.distanceToSquared(c.pos));
-      c.setFar(d2 > 85 * 85);
+      c.setFar(d2 > (this.lite ? 30 * 30 : 85 * 85));
       (c.tag.material as THREE.SpriteMaterial).opacity = THREE.MathUtils.smoothstep(Math.sqrt(d2), 7, 15);
     }
     r.setScissorTest(false);

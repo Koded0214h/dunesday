@@ -10,6 +10,7 @@ const ROOT = new URL('..', import.meta.url).pathname;
 const DB = new URL('../data/test-backend.db', import.meta.url).pathname;
 for (const f of [DB, DB + '-wal', DB + '-shm']) rmSync(f, { force: true });
 let pass = 0, fail = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (c, msg) => { if (c) { pass++; console.log('  ✓', msg); } else { fail++; console.log('  ✗', msg); } };
 
 // ---- fake Bachs ----
@@ -160,7 +161,14 @@ const [rc, wc] = await conn('role=display&queue=1v1&tok=rc', C);
 ok(wa.mode === 'ranked' && wa.room === wb.room, 'two queued players matched into one ranked session');
 ok(wc.room !== wa.room, 'third player waits in a new session');
 const [, wpad] = await conn(`role=pad&room=${wa.room}&tok=p1`);
-ok(wpad.t === 'error', 'no phone controllers in ranked');
+ok(wpad.t === 'error', 'a phone not attached to a ranked screen is refused');
+const [padA, wpadA] = await conn(`role=pad&room=${wa.room}&d=${wa.id}&tok=padA`);
+ok(wpadA.t === 'welcome' && wpadA.parent === wa.id, 'one phone may steer a ranked screen (controller + laptop view)');
+const [, wpadA2] = await conn(`role=pad&room=${wa.room}&d=${wa.id}&tok=padA2`);
+ok(wpadA2.t === 'error', 'a second phone on the same ranked screen is refused');
+const [padA3, wpadA3] = await conn(`role=pad&room=${wa.room}&d=${wa.id}&tok=padA`);
+ok(wpadA3.t === 'welcome', 'the same phone reconnecting gets its seat back');
+padA.close(); padA3.close();
 const [, w3rd] = await conn(`role=display&room=${wa.room}&tok=sneak`);
 ok(w3rd.t === 'error', 'nobody else can join a ranked match by code');
 const rk = { raceKey: `${wa.room}:777`, map: 'arrakis', hero: 'valor', field: 2, humans: 2, laps: 3, score: 100, ranked: { room: wa.room } };
@@ -188,6 +196,63 @@ const loc = await call('POST', '/api/matches', { ...rk3, place: 1, timeMs: 17000
 ok(loc.j.logged === true && loc.j.ranked === false, 'ranked win with an unowned Legendary driver does not count');
 board = (await call('GET', '/api/leaderboard')).j;
 ok(board.rows.length === 2 && board.rows[0].played === 1, 'leaderboard unchanged by bad reports');
+// the relay watches ranked races: a speed hack voids the race for both
+const send = (ws, m) => ws.send(JSON.stringify({ to: 'displays', m }));
+const snap = (id, x, lap = 1, flags = 0) => [id, x, 0, 0, 0, 0, 0, 0, 0, 0, flags, lap, 0, 0, 0, 0, 0, 0];
+send(ra, { t: 'start', spec: { seed: 901, cars: [] } });
+await sleep(50);
+for (let k = 0; k < 24; k++) { send(ra, { t: 'cs', c: [snap(`${wa.id}:0`, k * 15)] }); await sleep(50); } // 15 m per 50 ms = 300 m/s
+await sleep(100);
+const rk4 = { ...rk, raceKey: `${wa.room}:901` };
+await call('POST', '/api/matches', { ...rk4, place: 2, timeMs: 175000 }, Bc);
+const hack = await call('POST', '/api/matches', { ...rk4, place: 1, timeMs: 170000 }, A);
+ok(hack.j.ranked === false && hack.j.void === true, 'relay saw a 300 m/s car: race void, no rating');
+// a screen can't speak for the other player's car
+send(ra, { t: 'start', spec: { seed: 902, cars: [] } });
+await sleep(50);
+send(ra, { t: 'cs', c: [snap(`${wb.id}:0`, 0)] });
+await sleep(100);
+const rk5 = { ...rk, raceKey: `${wa.room}:902` };
+await call('POST', '/api/matches', { ...rk5, place: 2, timeMs: 175000 }, Bc);
+ok((await call('POST', '/api/matches', { ...rk5, place: 1, timeMs: 170000 }, A)).j.void === true, "sending the opponent's car position voids the race");
+
+console.log('referee (simulated clock)');
+{
+  const { createReferee } = await import('../server/referee.ts');
+  const ref = createReferee();
+  const car = (lap, x, fin = false) => ({ t: 'cs', c: [snap('1:0', x, lap, fin ? 8 : 0)] });
+  // a clean race: 1 crosses the line first, laps of 30 s, driving ~40 m/s
+  // car 1 (account 11) drives 3 laps of lapMs at ~40 m/s and takes the flag; car 2 never finishes
+  const race = (room, lapMs) => {
+    let t = 1_000_000, x = 0;
+    const at = (lap, fin = false) => ref.observe(room, 1, 11, { t: 'cs', c: [snap('1:0', x, lap, fin ? 8 : 0)] }, t);
+    ref.observe(room, 1, 11, { t: 'start', spec: { seed: 5 } }, t);
+    ref.observe(room, 2, 22, { t: 'cs', c: [snap('2:0', 50, 0)] }, t);
+    at(0);
+    t += 50; x += 2; at(1); // over the line from the grid
+    for (let lap = 1; lap <= 3; lap++) {
+      for (let k = 0; k < lapMs / 50; k++) { t += 50; x = x ? 0 : 2; at(lap); }
+      t += 50; x = x ? 0 : 2; at(lap + 1, lap === 3);
+    }
+  };
+  race('RACE', 30_000);
+  ok(ref.verdict('RACE', 'RACE:5', 11, 1).ok, 'clean 30 s laps: winner confirmed');
+  ok(!ref.verdict('RACE', 'RACE:5', 22, 1).ok, 'the other player claiming the win: rejected (relay saw who finished)');
+  race('FAST', 9_000);
+  ok(!ref.verdict('FAST', 'FAST:5', 11, 1).ok, '9 s laps: void');
+  // respawns are fine (an honest race had three), endless teleporting is not
+  const tele = (room, n) => { ref.observe(room, 1, 11, { t: 'start', spec: { seed: 8 } }, 0); for (let k = 0; k <= n; k++) ref.observe(room, 1, 11, car(1, k * 60), k * 1000); };
+  tele('RESP', 3);
+  ok(ref.verdict('RESP', 'RESP:8', 11, 2).ok, '3 respawns of 60 m: fine');
+  tele('WARP', 25);
+  ok(!ref.verdict('WARP', 'WARP:8', 11, 2).ok, '25 teleports: void');
+  // lap counter jumped straight to the finish
+  ref.observe('SKIP', 1, 11, { t: 'start', spec: { seed: 6 } }, 0);
+  ref.observe('SKIP', 1, 11, car(1, 0), 10);
+  ref.observe('SKIP', 1, 11, car(4, 1, true), 60);
+  ok(!ref.verdict('SKIP', 'SKIP:6', 11, 1).ok, 'lap 1 → finish in one step: void');
+  ok(ref.verdict('NONE', 'NONE:7', 11, 1).ok, 'a race the relay never saw: no verdict (two-screen rule still applies)');
+}
 
 console.log('load');
 const N = 300, room = w1.room;
