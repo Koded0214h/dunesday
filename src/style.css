@@ -43,6 +43,8 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #1a120c; c
 .tc { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); text-align: center; width: min(400px, 46vw); }
 .heat-label { font-size: 12px; letter-spacing: .45em; opacity: .9; display: flex; align-items: center; justify-content: center; gap: 8px; }
 .worm-ico { width: 18px; height: 10px; border-radius: 10px 10px 2px 2px; background: #ffb070; display: inline-block; box-shadow: 6px 0 0 -2px #ffb070, -6px 0 0 -2px #ffb070; }
+/* Shattered World: the leviathan's eye instead of the worm */
+.worm-ico.lev-ico { width: 16px; height: 8px; border-radius: 50%; background: radial-gradient(circle, #e8fdff 0 22%, #4fd2ff 30% 60%, #0d3a4c 70%); box-shadow: 0 0 6px #4fd2ff; }
 .heat-bar { position: relative; height: 14px; margin-top: 5px; background: rgba(20,10,4,.6); overflow: hidden;
   clip-path: polygon(8px 0, 100% 0, calc(100% - 8px) 100%, 0 100%); }
 .heat-bar > i { display: block; height: 100%; transform-origin: left; transform: scaleX(0);
@@ -155,6 +157,22 @@ button.ghost { background: rgba(20,10,4,.65); color: #ffd9a8; box-shadow: inset 
   background: rgba(20,10,4,.72); padding: 12px 16px; border: 2px solid rgba(255,190,110,.35); clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%, 0 10px); }
 .qr img { width: 112px; height: 112px; background: #fff; display: block; }
 .step { font-family: var(--hud); font-size: 12px; letter-spacing: .2em; text-transform: uppercase; opacity: .85; }
+/* how phones play: controllers for split screen here, or their own screens (multiplayer) */
+.pair-info { max-width: 270px; min-width: 0; }
+.pmode { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin-bottom: 8px; pointer-events: auto; }
+.pair .url { overflow-wrap: anywhere; font-size: 11px; }
+.pm { display: grid; gap: 2px; text-align: left; padding: 5px 9px; color: #f3dcc0; background: rgba(20,10,4,.55); border: 0; cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(255,200,140,.25); clip-path: polygon(6px 0, 100% 0, calc(100% - 6px) 100%, 0 100%); transition: background .15s, color .15s; }
+.pm b { font: 11px var(--display); letter-spacing: .03em; white-space: nowrap; }
+.pm span { font: 9px var(--hud); letter-spacing: .05em; opacity: .75; text-transform: uppercase; white-space: nowrap; }
+.pm:hover { background: rgba(60,28,8,.7); }
+.pm.on { background: var(--spice); color: var(--ink); box-shadow: inset 0 0 0 2px #ffd27a, 0 0 14px rgba(255,138,30,.45); }
+.pm.on span { opacity: .85; }
+@media (max-height: 780px) and (min-width: 761px) and (pointer: fine) {
+  .pair { padding: 9px 12px; gap: 10px; } .pair .qr img { width: 88px; height: 88px; } .pair .code { font-size: 28px; margin: 2px 0; }
+  .pair .step { font-size: 10px; letter-spacing: .14em; } .pm span { display: none; } .pair-info { max-width: 230px; }
+  .menu > .help { width: calc(100vw - 2 * 400px); min-width: 300px; } /* wraps instead of running under the pairing box */
+}
 .code { font-family: var(--display); font-size: 40px; letter-spacing: .2em; color: var(--spice); margin: 4px 0; text-shadow: 0 3px 0 rgba(0,0,0,.6); }
 .url { font-size: 13px; opacity: .7; user-select: text; -webkit-user-select: text; }
 .status { margin-top: 6px; font-size: 14px; color: #ffcf9a; }
@@ -213,6 +231,7 @@ button.ghost { background: rgba(20,10,4,.65); color: #ffd9a8; box-shadow: inset 
 .results li { display: grid; grid-template-columns: 40px 8px 1fr auto 96px; gap: 12px; align-items: center; padding: 9px 18px; font-family: var(--hud);
   background: rgba(20,10,4,.7); font-size: 18px; clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%); animation: rowIn .4s backwards cubic-bezier(.2,1.4,.4,1); }
 @keyframes rowIn { from { opacity: 0; transform: translateX(-30px); } }
+.results ol.still li { animation: none; } /* live updates: no re-entrance */
 .results li.me { background: linear-gradient(90deg, rgba(255,138,30,.85), rgba(120,50,10,.75)); color: #fff; }
 .results li.p1 .rk { color: #ffd040; } .results li.p2 .rk { color: #dfe6ee; } .results li.p3 .rk { color: #e08a4a; }
 .rk { font-family: var(--display); font-size: 22px; }
@@ -272,6 +291,9 @@ button.ghost { background: rgba(20,10,4,.65); color: #ffd9a8; box-shadow: inset 
 .vp.danger .vp-warn { opacity: 1; animation: blink .5s infinite alternate; }
 .vp.danger { box-shadow: inset 0 0 60px rgba(255,40,20,.45); }
 .vp-toast { position: absolute; top: 35%; left: 0; right: 0; text-align: center; font-family: 'Michroma', sans-serif; font-size: 18px; opacity: 0; transition: opacity .2s; }
+.vp.small .vp-top { top: 4px; left: 6px; gap: 6px; } .vp.small .vp-name { font-size: 11px; } .vp.small .vp-pos { font-size: 15px; } .vp.small .vp-lap { font-size: 10px; }
+.vp.small .vp-bars { left: 6px; bottom: 6px; gap: 2px; } .vp.small .vp-bars i { height: 4px; }
+.vp.small .vp-warn { top: 26px; font-size: 11px; } .vp.small .vp-toast { font-size: 13px; }
 .vp-toast.show { opacity: 1; } .vp-toast.good { color: #ffd08a; } .vp-toast.bad { color: #ff7a66; } .vp-toast.info { color: #bfe8ff; }
 .hud.split .tl .pos, .hud.split .tl .lapbox, .hud.split .tl .board, .hud.split .tc, .hud.split .bl, .hud.split .br, .hud.split .toast { display: none; }
 .hud.split .tl { left: 50%; transform: translateX(-50%); top: 6px; }
@@ -285,6 +307,39 @@ button.ghost { background: rgba(20,10,4,.65); color: #ffd9a8; box-shadow: inset 
 /* ---- lobby: driver choice next to START ---- */
 .menu-btns { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: center; }
 .driver b { margin-left: 6px; }
+.mapbtn b { margin-left: 6px; color: var(--spice); }
+.mapbtn.locked { opacity: .7; }
+/* the map picker */
+.sheet.maps { width: min(620px, 100%); }
+.mapcards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.mapcard { position: relative; display: grid; gap: 4px; text-align: left; padding: 0 0 12px; overflow: hidden; border: 0; cursor: pointer;
+  background: rgba(20,10,4,.7); color: var(--sand); box-shadow: inset 0 0 0 1px rgba(255,200,140,.25); border-radius: 10px; transition: transform .15s, box-shadow .15s; }
+.mapcard:not(:disabled):hover { transform: translateY(-2px); box-shadow: inset 0 0 0 2px var(--spice), 0 10px 26px rgba(0,0,0,.4); }
+.mapcard:disabled { cursor: default; }
+.mapcard.on { box-shadow: inset 0 0 0 2px var(--spice), 0 0 18px rgba(255,138,30,.35); }
+.mapcard .swatch { display: block; height: 96px; margin-bottom: 6px; }
+.mapcard b { font: 17px var(--display); letter-spacing: .04em; color: #fff; padding: 0 12px; }
+.mapcard span { font: 12px var(--hud); letter-spacing: .06em; opacity: .8; padding: 0 12px; text-transform: uppercase; }
+.mapcard em { font: 10px var(--hud); font-style: normal; letter-spacing: .16em; color: var(--spice); padding: 0 12px; min-height: 12px; }
+/* little painted skies: golden-hour dunes, and a dusk over ruins with the broken moon */
+.map-arrakis .swatch { background:
+  radial-gradient(ellipse 60% 40% at 22% 30%, rgba(255,240,200,.9), transparent 60%),
+  linear-gradient(180deg, #4f79a8 0%, #b9c2c6 38%, #f6c891 58%, transparent 58%),
+  radial-gradient(ellipse 90% 70% at 30% 100%, #e9b77e 40%, transparent 41%),
+  radial-gradient(ellipse 80% 60% at 85% 105%, #d39a62 45%, transparent 46%), #c98f58; }
+.map-shattered .swatch { background:
+  radial-gradient(circle at 78% 30%, #d9cfc7 0 13%, transparent 13.5%),
+  radial-gradient(circle at 70% 38%, rgba(255,120,40,.9) 0 3%, transparent 4%),
+  radial-gradient(ellipse 50% 30% at 12% 62%, rgba(255,150,60,.95), transparent 70%),
+  linear-gradient(180deg, #0c0c24 0%, #3a2346 35%, #8a4a46 52%, #e8873a 62%, transparent 62%),
+  conic-gradient(from 200deg at 50% 120%, transparent 0 8deg, #2a1a16 8deg 11deg, transparent 11deg 40deg, #2a1a16 40deg 42deg, transparent 42deg),
+  linear-gradient(180deg, #5a3426 60%, #3c2219), #4a2a20; }
+/* reloading into another map */
+.travel { position: fixed; inset: 0; z-index: 60; display: grid; place-content: center; text-align: center; gap: 6px;
+  background: radial-gradient(ellipse at 50% 60%, rgba(60,28,10,.94), rgba(8,4,2,.98)); font-family: var(--hud); color: var(--sand); animation: travelIn .25s ease-out; }
+.travel span { font-size: 13px; letter-spacing: .4em; opacity: .7; }
+.travel b { font: clamp(30px, 6vw, 64px) var(--display); color: #fff; letter-spacing: .04em; }
+@keyframes travelIn { from { opacity: 0; } }
 .plist .nm em { font-style: normal; font-size: 12px; opacity: .6; margin-left: 6px; letter-spacing: .08em; }
 .gfx { padding: 6px 14px; font-size: 11px; letter-spacing: .14em; opacity: .8; }
 .gfx b { margin-left: 4px; color: var(--spice); }
@@ -334,6 +389,7 @@ button.small b { margin-left: 4px; color: var(--spice); }
   .pair { position: static; padding: 8px 10px; gap: 10px; align-self: stretch; }
   .qr img { width: 72px; height: 72px; }
   .step { font-size: 9px; letter-spacing: .14em; }
+  .pmode { margin-bottom: 5px; gap: 4px; } .pm { padding: 4px 7px; } .pm b { font-size: 10px; } .pm span { display: none; }
   .code { font-size: 24px; margin: 2px 0; }
   .url { font-size: 11px; }
   .players { min-width: 0; max-width: none; padding: 8px 12px; border-radius: 12px; }
@@ -344,7 +400,7 @@ button.small b { margin-left: 4px; color: var(--spice); }
   .joincode { width: 74px; font-size: 12px; padding: 5px; }
   .joinbtn { padding: 6px 10px; font-size: 10px; }
   .go { font-size: 17px; padding: 11px 26px; }
-  .menu-btns .driver { font-size: 12px; padding: 9px 12px; }
+  .menu-btns .driver, .menu-btns .mapbtn { font-size: 12px; padding: 9px 12px; }
   .mute { top: max(8px, var(--safe-t)); right: max(8px, var(--safe-r)); padding: 6px 10px; font-size: 14px; }
 
   /* driver select: name + class left, stats + LOCK IN right, cards along the bottom */

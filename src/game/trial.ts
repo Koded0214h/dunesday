@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { MAP } from './maps';
 import type { Car } from './car';
 import type { World } from './world';
 import type { Particles } from './fx';
@@ -38,7 +39,7 @@ const BREACH = [0.95, 0.85, 0.62, 0.38, 0.18, 0.05]; // how far each front segme
 
 /** A glowing down-chevron drawn once: the "it's over there" marker. */
 let markerTex: THREE.CanvasTexture | null = null;
-function markerTexture() {
+export function markerTexture() {
   if (markerTex) return markerTex;
   const cv = document.createElement('canvas');
   cv.width = cv.height = 128;
@@ -60,7 +61,7 @@ function markerTexture() {
 }
 /** The same chevron in green: it's in range, tap to ride. */
 let goTex: THREE.CanvasTexture | null = null;
-function goTexture() {
+export function goTexture() {
   if (goTex) return goTex;
   const cv = document.createElement('canvas');
   cv.width = cv.height = 128;
@@ -82,9 +83,9 @@ function goTexture() {
 const GO = new THREE.Color(0.35, 3.2, 0.9); // over-bright: it blooms on the graphics tiers that have bloom
 const GO_THROAT = new THREE.Color('#38ff7a');
 
-const SAND = new THREE.Color('#d9a467');
-const SAND_PALE = new THREE.Color('#ecc996');
-const DUST = new THREE.Color('#c99a68');
+const SAND = new THREE.Color(MAP.dust.sand);
+const SAND_PALE = new THREE.Color(MAP.dust.pale);
+const DUST = new THREE.Color(MAP.dust.dark).lerp(new THREE.Color(MAP.dust.pale), 0.5);
 
 interface Active {
   car: Car;

@@ -1,7 +1,8 @@
+import { MAP } from './game/maps';
 import QRCode from 'qrcode';
 import { buzz } from './haptics';
 import * as THREE from 'three';
-import { Game, type LocalPlayer } from './game/game';
+import { Game, MAX_LOCAL, type LocalPlayer } from './game/game';
 import { Session, lanHosts } from './net';
 import { Account } from './account';
 import { registerSW, install, installHelp, installOffered, onInstallChange, isStandalone, toggleFullscreen, enterFullscreen, canFullscreen } from './pwa';
@@ -84,18 +85,35 @@ account.onChange = (me) => { if (me.user) game.setName(me.user.username); };
 let hosts: string[] = [];
 let hostIdx = 0;
 
+// How phones that scan the code play:
+//  pad    — controllers for this screen: split screen, up to 8 players here
+//  screen — each phone is its own screen (camera, HUD, minimap): online multiplayer
+type PhoneMode = 'pad' | 'screen';
+let phoneMode: PhoneMode = localStorage.getItem('dunesday-phones') === 'pad' ? 'pad' : 'screen';
+const padsHere = () => (session.open ? Math.min(MAX_LOCAL, session.padsOf(session.id).length) : 0);
+const syncPhoneMode = () => hud.setPhoneMode(phoneMode, padsHere());
+hud.onPhoneMode((m) => {
+  phoneMode = m;
+  try { localStorage.setItem('dunesday-phones', m); } catch { /* private mode */ }
+  syncPhoneMode();
+  refreshPairing();
+});
+syncPhoneMode();
+
 async function refreshPairing() {
   if (!session.open) return;
   if (!hosts.length) hosts = await lanHosts();
   const host = hosts[hostIdx % hosts.length];
-  // Every phone that scans this joins as its own full screen: own camera, HUD, minimap and opponents.
-  const url = `${location.protocol}//${host}/?join=${session.room}`;
+  const url = phoneMode === 'pad'
+    ? `${location.protocol}//${host}/controller.html?room=${session.room}&d=${session.id}` // attaches to this screen
+    : `${location.protocol}//${host}/?join=${session.room}`;
   const qr = await QRCode.toDataURL(url, { margin: 1, width: 300, color: { dark: '#1d130c', light: '#ffffff' } });
   hud.setPairing(session.room, url, qr, hosts.length > 1);
 }
 
 function refreshLobby() {
   hud.setLobby(game.lobbyPlayers(), game.isLeader, session.open);
+  syncPhoneMode();
 }
 game.onLobbyChange = refreshLobby;
 
@@ -135,7 +153,7 @@ session
           const waiting = game.rebindPads();
           if (waiting.includes(from) && Date.now() - (waitNotice.get(from) ?? 0) > 5000) {
             waitNotice.set(from, Date.now());
-            session.send({ t: 'wait' }, from);
+            session.send({ t: 'wait', full: game.phase === 'lobby' || game.phase === 'results' }, from); // full: all 8 seats taken
           }
         }
       }
@@ -166,7 +184,9 @@ function sendTrack(padId: number) {
   const t = game.world.track;
   const pts: number[][] = [];
   for (let i = 0; i < t.N; i += 6) pts.push([Math.round(t.pts[i].x), Math.round(t.pts[i].z)]);
-  session.send({ t: 'track', pts, rocks: game.world.rockZones.map((r) => [Math.round(r.x), Math.round(r.z), r.r]) }, padId);
+  const W = MAP.words;
+  const words = { spice: W.spice, water: W.water, honour: W.honour, thumper: W.thumper, lamp: MAP.creature === 'leviathan' ? 'SKY' : 'WORM', riding: `RIDING ${W.creature}` };
+  session.send({ t: 'track', pts, rocks: game.world.rockZones.map((r) => [Math.round(r.x), Math.round(r.z), r.r]), words }, padId);
 }
 
 game.onHaptic = (lp: LocalPlayer, ms, power) => {

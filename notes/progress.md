@@ -246,6 +246,92 @@ A playable 3D desert kart racer runs in the browser. Your phone is the controlle
   (`AUTO_RIDE` 0.35 s after arrival). Rock or a knockout pauses its approach (`MakerTrials.hold`; it keeps animating)
   instead of failing. The fail paths (fled / too early / too late) are gone.
 
+## 2j. Update (2026-12-05): a session leaderboard you can trust
+
+- **The bug**: on each screen, cars driven from *other* screens never updated their race progress. It stayed at
+  their grid slot all race, so the board, the position readout, the phones, the AI's catch-up and the worm's
+  "hunt the leader" all ranked them wrong. Remote cars now take progress from their owner's lap count plus
+  where they're drawn.
+- **One race clock**: the relay answers clock pings (`{ping}` → `{t:'pong'}`), every display syncs to the server
+  clock, and the host schedules GO on it (`RaceSpec.goAt`). The lights go out together, and the timer and finish
+  times match on every screen (to the millisecond).
+- **Official results**: the host freezes the result at the flag and sends it with `end` (time, who had finished,
+  how far everyone else got). A finish from before the flag whose news arrives late still counts, on every
+  screen. Place points come from that final order.
+- **Live results**: once you finish, the list keeps updating (positions, LAP x/3) until the race ends, and the
+  30 s wait starts when the first human on *any* screen finishes.
+- **Layout**: on windows up to ~800 px tall the power dial covered the bottom of the board. It now moves under
+  the board, or beside it on short windows.
+- **Lapped-rival immunity**: a car a full lap (or more) ahead of an attacker can't be hurt by that attacker's powers.
+  It's never picked as a target, shots fly straight through it, and area hits and contact hits are blocked
+  (`lappedBy` in abilities.ts, checked in `abilityHit`). This applies to bots and humans; the leader can still hit
+  the car it lapped.
+- Verified with two headless screens in one room: the same board, the same countdown and race time, and
+  identical final results.
+
+## 2k. Update (2026-12-05): 8-way split screen, and a clear choice between split screen and multiplayer
+
+- **Up to 8 players on one screen** (`MAX_LOCAL = 8`), one phone controller each. Layouts: 2 side by side, 2x2, 3x2
+  and 4x2, turned round on a portrait screen. With an odd number the short row's screens are wider, so there's no
+  empty hole. Panels switch to compact text on small screens. A 9th phone is told the screen is full.
+- **A lobby switch for how phones join** (above the QR code, stored in `dunesday-phones`):
+  - SPLIT SCREEN: the QR opens `controller.html?room=CODE&d=<this screen>`, so the phone is a controller attached
+    here, and the lobby shows "n/8 joined".
+  - MULTIPLAYER: the QR opens `/?join=CODE`, so the phone is its own screen in the session.
+- The lobby's pairing box gets more compact on shorter desktop windows so it doesn't cover the buttons.
+- Tested headless: 8 relay pads on one screen gave 8 views in landscape and portrait, the sim kept real time,
+  and there were no errors. A real machine drawing 8 views is heavier: the graphics setting will step down
+  on its own if needed.
+
+## 2l. Update (2026-12-07): a second map, the Shattered World, and less dust on phones
+
+- **Maps** (`src/game/maps.ts`): a map is a circuit (control points, sections, kickers, whoops, ridge, chasm, pads,
+  vents, water, slalom), a height field, ground and rock colours, and a sky (sun, fog, ambient light, exposure).
+  `MAP` is the map the page loaded with. The world, terrain shader, rock material, sky, dust colours and set pieces all
+  build from it, so each system still builds once. Picking another map saves it and reloads. The Arrakis values were
+  moved over unchanged.
+- **Choosing**: MAP in the lobby opens a picker with a card for each map. In a session the host picks: the choice is
+  sent as `{t:'map'}`, carried in the roster and in the race spec (`RaceSpec.map`), and other screens follow between
+  races. The relay keeps a reloading display's seat for 20 s (it was 8 s), so the room, the host and attached phones
+  survive the reload. Tested with two screens: both moved, same room and IDs, then raced.
+- **The Shattered World** (`src/game/shattered.ts`), a dead world at dusk inspired by the user's brief (the battlefield
+  planet where the sorcerer and the rest fought the Mad Titan), with original names and designs: the Great Arch (a
+  ring girder standing over the road), a fallen ring lying in the central basin, ring arcs and colossal towers on the
+  horizon, the Tower Graveyard (one tower bridging the road on stumps), a crashed starship fitted into the hairpin by a
+  clearance search, ring girders across the Rift with the Fissure molten below, Moonfall craters with molten pools and
+  heat haze, floating rock and ruin over the Gravity Well, colonnades and walls round the Citadel and the Last Hall, and
+  a start gate with a floating lintel. The ancient alloy material carries panel coordinates in its vertex colours.
+  Dusk sky: an amber sunset, violet climbing to deep blue with stars, underlit dust strata, a broken moon with a
+  molten bite and a falling debris stream, plus meteors with impact flashes and dust plumes beyond the highlands. The
+  ground gets cracked crust (a Voronoi crack pattern in the terrain shader).
+- Render cost on the new map is in line with Arrakis (desktop high ~600–800 calls, ~1.2M tris per frame; phone low
+  ~550–670 calls).
+- **Dust on phones**: the particle shader's near fade is a uniform. Touch screens fade dust from 3.5 to 17 m (was 1.5
+  to 9 m), with 10 % left at the lens (was 35 %), dust 62 % as opaque and 80 % the size, bursts trimmed to 55 %, other
+  cars' and drift plumes reduced, and ambient blowing sand at 45 %. Glows are untouched.
+
+### 2m. The Shattered World made its own (2026-12-07)
+Arrakis is untouched: everything below is switched on by the map's data (`MAP.creature`, `MAP.words`, `MAP.hazards`,
+`MAP.shard`) or lives in Shattered-only files.
+- **Look**: bedrock plates (`plates()` Voronoi slabs in maps.ts, a `SHATTERED` branch in the terrain shader with
+  molten cracks and basalt roads with cyan inlays), jagged far horizon, gold/teal sky with planetary rings, a second
+  moon and a debris belt (env.ts `DUSK_MAIN`), grey alloy ruins, cyan chevrons.
+- **Leviathan** replaces the worm (leviathan.ts, leviathanModel.ts): `Hunter` interface in worm.ts so game.ts holds
+  either; same events (`hunt`/`tell`/`giveup`/`amb`) over the network. `RideLeviathans` and `BeaconTrials` have the
+  same API as `RideWorms`/`MakerTrials`. Ride camera sits higher on this map.
+- **Portals** (reworked after play-testing: the dead-end side roads and the decorative exit rings went, because
+  driving into an exit ring did nothing): six rings in awkward spots (`PortalDef` = cp, lateral, height, turn,
+  radius, exit). Every ring is a way in, from either side; `Game.passPortal` puts you on the road at the exit with
+  speed ≥ 44 m/s and 3 s of turbo, sets idx/sector (no portal skips the start line) and sends `{t:'portal'}`; a
+  ring flashes open at the exit on every screen. Tuned with a fixed-step test (pause the game, step the car at
+  60 Hz): lanes −4/0/+4 at racing speed miss every ring; aiming at one gets through, boosted or not.
+- **Moonfall**: leader-called strikes `{t:'meteor', x, z, d}`; every screen throws its own cars (`meteorImpact`).
+- **Low gravity**: `Car.grav`, per-sample from `MAP.hazards.lowGrav`.
+- **Words**: `MAP.words` drives the HUD, toasts, banners and (via the `track` message) the phone controller.
+  Shattered section banners show the section tip (hazard warnings); Arrakis keeps its rock / open sand line.
+- Verified headless: hunt/stalk/tell/dive, ride, beacon, portals (lap continues), meteors, low gravity, and a
+  two-screen session (meteor, portal jump and hunt all mirrored). Not yet on real phones.
+
 ## 3. Known edge cases (original list: most are fixed, see §2b; still open is marked ⏳)
 
 **Race / lap logic**

@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { MAP } from './maps';
+
+const LEV = MAP.creature === 'leviathan';
 import type { Car } from './car';
 import type { World } from './world';
 
@@ -36,8 +39,9 @@ export class ChaseCam {
       rate = 2;
     } else {
       const riding = car.ride > 0; // on a sandworm: pull back and up to see the whole beast
-      const h = camHeight(car) + (riding ? 8.5 : 0) + this.trial * 3.5;
-      const dist = 6.6 + Math.min(sp, 55) * 0.035 + (riding ? 2.5 : 0) + this.trial * 4;
+      // (the leviathan flies with its body trailing behind the rider: higher and further back to clear it)
+      const h = camHeight(car) + (riding ? (LEV ? 13 : 8.5) : 0) + this.trial * 3.5;
+      const dist = 6.6 + Math.min(sp, 55) * 0.035 + (riding ? (LEV ? 7 : 2.5) : 0) + this.trial * 4;
       const height = h * 0.85 + (car.grounded ? 0 : 0.8);
       const sw = mode === 'swoop' ? swoopK : 0;
       const ang = sw * Math.PI * 1.1;

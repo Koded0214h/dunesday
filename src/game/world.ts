@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createNoise2D } from 'simplex-noise';
 import { terrainMaterial } from './terrain';
+import { MAP, type Section } from './maps';
 
 export const WORLD_SIZE = 1000; // metres, square centred on origin
 export const GRID = 481; // vertices per side (~2.1 m cells)
@@ -31,101 +32,22 @@ export const smoothstep = (a: number, b: number, x: number) => {
 };
 const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x));
 
-// ---------------------------------------------------------------------------
-// Circuit: "The Arrakeen Run" — from the spaceport out into the deep desert and back.
-// The hard parts: the False Wall switchbacks, the boulder slalom in the Broken Land, the ramps and
-// razor ridge of Habbanya out in the rim mountains, the Red Chasm jump, and the Shield Wall chicanes.
-// ---------------------------------------------------------------------------
-
-/** Control points. `w` = half width there (default HALF_TRACK). */
-const CPS: { x: number; z: number; w?: number }[] = [
-  { x: -40, z: 300, w: 13 }, // 0  start / finish
-  { x: 60, z: 302, w: 13 },
-  { x: 150, z: 292 },
-  { x: 222, z: 266 },
-  { x: 300, z: 272 }, // 4  False Wall switchbacks: up the face of the Great Dune
-  { x: 350, z: 246, w: 13 }, // 5  hairpin
-  { x: 324, z: 208 },
-  { x: 258, z: 206 },
-  { x: 222, z: 178, w: 13 }, // 8  hairpin
-  { x: 252, z: 146 },
-  { x: 312, z: 140 }, // 10 the summit
-  { x: 328, z: 92 }, // 11 the Leap
-  { x: 312, z: 20, w: 13 },
-  { x: 300, z: -45 },
-  { x: 285, z: -110 }, // 14 the Broken Land: worm graveyard and boulder slalom
-  { x: 332, z: -148 }, // 15 Habbanya Ridge: out into the rim mountains
-  { x: 376, z: -196, w: 11 },
-  { x: 382, z: -252, w: 9 },
-  { x: 344, z: -300, w: 8 }, // 18 the razor ridge
-  { x: 285, z: -322, w: 10 }, // 19 the Red Chasm
-  { x: 228, z: -312, w: 13 },
-  { x: 176, z: -298, w: 14 }, // 21 Sietch Tabr
-  { x: 120, z: -296, w: 13 },
-  { x: 86, z: -258, w: 9 }, // 23 Shield Wall Pass: the chicanes
-  { x: 44, z: -218, w: 8.5 },
-  { x: 0, z: -250, w: 8.5 },
-  { x: -42, z: -216, w: 8.5 },
-  { x: -82, z: -238, w: 9.5 },
-  { x: -130, z: -178 },
-  { x: -200, z: -150, w: 13 }, // 29 spice flats
-  { x: -265, z: -110, w: 13 },
-  { x: -300, z: -40 },
-  { x: -306, z: 40 }, // 32 the whoops
-  { x: -300, z: 120 },
-  { x: -280, z: 190 }, // 34 ruins bend
-  { x: -235, z: 258, w: 13 },
-  { x: -160, z: 298, w: 13 },
-];
-
-export interface Section {
-  a: number; b: number; // control-point positions (fractional, may wrap)
-  name: string;
-  tip?: string; // banner subtitle
-  rock?: number; // rock style if this section is safe ground
-  walls?: boolean;
-  gauntlet?: boolean; // a hard stretch: get through it without a scrape and the Fremen notice
-  rough?: number; // how much of the raw terrain the road keeps (0 = smoothed flat)
-  ridge?: number; // metres the road is raised along a knife-edge ridge
-}
-
-export const SECTIONS: Section[] = [
-  { a: 35.6, b: 1.3, name: 'ARRAKEEN SPACEPORT', rock: 1 },
-  { a: 2, b: 3.7, name: 'THE MINOR ERG' },
-  { a: 3.8, b: 11.9, name: 'THE FALSE WALL', tip: 'SWITCHBACKS · THEN THE LEAP', gauntlet: true },
-  { a: 12.2, b: 15.0, name: 'THE BROKEN LAND', tip: 'ROCK · MIND THE BOULDERS', rock: 2, gauntlet: true },
-  { a: 15.1, b: 18.95, name: 'HABBANYA RIDGE', tip: 'RAMPS · STAY ON THE RIDGE', rough: 0.3, gauntlet: true },
-  { a: 19.0, b: 20.5, name: 'THE RED CHASM', tip: 'FULL SPEED · JUMP IT', rock: 3, walls: true },
-  { a: 20.6, b: 22.6, name: 'SIETCH TABR' },
-  { a: 22.8, b: 27.6, name: 'SHIELD WALL PASS', tip: 'CHICANES · BRAKE OR BOUNCE', rock: 3, walls: true, gauntlet: true },
-  { a: 27.8, b: 31.1, name: 'THE BLED' },
-  { a: 31.2, b: 33.5, name: 'TANZEROUFT' },
-  { a: 33.7, b: 35.5, name: 'OLD TESTING STATION', rock: 1 },
-];
-
-/** Bumps added to the road profile after smoothing. `at` is a control-point position. */
-const KICKERS = [
-  { at: 11.35, h: 4.2, len: 38 }, // the Leap: off the summit of the Great Dune
-  { at: 15.6, h: 3.4, len: 30 }, // Habbanya ramps: spaced so each lands on the level, not into the next slope
-  { at: 16.9, h: 3.8, len: 32 },
-  { at: 35.55, h: 2.4, len: 26 }, // through the ruined gate
-];
-const WHOOPS = { at: 31.75, count: 4, h: 1.35, len: 13, gap: 19 };
-/** The razor ridge: the road rides a raised spine with steep falls either side. */
-const RIDGE = { a: 18.1, b: 18.8, h: 6 };
-/** The Red Chasm: a lip, then a gap in the canyon floor. Fall in and you're out. */
-export const CHASM = { at: 19.5, gap: 24, depth: 11, lip: 3.2, lipLen: 18 };
+// The circuit comes from the map this page was loaded with (see maps.ts).
+const DEF = MAP.track;
+const CPS = DEF.cps;
+export type { Section } from './maps';
+export const SECTIONS: Section[] = DEF.sections;
+const KICKERS = DEF.kickers;
+const WHOOPS = DEF.whoops;
+const RIDGE = DEF.ridge;
+export const CHASM = DEF.chasm;
 
 export interface BoostPad { i: number; lat: number; len: number; w: number }
-const PADS = [
-  { at: 0.55, lat: 0 }, { at: 10.45, lat: 0 }, { at: 19.1, lat: 0 },
-  { at: 22.45, lat: 3 }, { at: 27.6, lat: 0 }, { at: 29.2, lat: -5 }, { at: 30.3, lat: 5 },
-];
+
+const PADS = DEF.pads;
 
 export interface Geyser { x: number; z: number; i: number; lat: number; phase: number; period: number }
-const GEYSERS = [
-  { at: 28.6, lat: -5 }, { at: 29.65, lat: 6 }, { at: 30.6, lat: -2 }, { at: 29.1, lat: 26 }, { at: 30.1, lat: -30 },
-];
+const GEYSERS = DEF.geysers;
 
 export class Track {
   readonly pts: THREE.Vector3[] = []; // centreline samples; y = road height
@@ -213,7 +135,7 @@ export class Track {
     for (let i = 0; i < this.N; i++) this.pts[i].y = ys[i];
     // the razor ridge: raised on a spine, with steep falls either side
     for (let i = 0; i < this.N; i++) this.shoulder.push(SHOULDER);
-    {
+    if (RIDGE) {
       const a = this.cpToSample(RIDGE.a), b = this.cpToSample(RIDGE.b), n = (b - a + this.N) % this.N;
       for (let j = -12; j <= n + 12; j++) {
         const u = j < 0 ? 1 + j / 12 : j > n ? 1 - (j - n) / 12 : 1;
@@ -237,7 +159,7 @@ export class Track {
       for (let j = 2; j < n; j++) this.pit[this.wrap(lipEnd + j)] = true;
       this.chasm = { lip: lipEnd, a, b, floor: Math.min(base, land) - CHASM.depth };
     }
-    for (let n = 0; n < WHOOPS.count; n++) {
+    if (WHOOPS) for (let n = 0; n < WHOOPS.count; n++) {
       const s0 = this.cpToSample(WHOOPS.at) + Math.round((n * WHOOPS.gap) / 2);
       for (let j = 0; j < WHOOPS.len / 2; j++) {
         const u = j / (WHOOPS.len / 2);
@@ -404,6 +326,7 @@ export class World {
   private readonly n1 = createNoise2D(mulberry32(7));
   private readonly n2 = createNoise2D(mulberry32(21));
   private readonly n3 = createNoise2D(mulberry32(33));
+  private readonly noises = { n1: this.n1, n2: this.n2, n3: this.n3 };
   readonly mesh: THREE.Mesh;
   readonly farMesh: THREE.Mesh;
   readonly material: THREE.MeshStandardMaterial;
@@ -433,34 +356,8 @@ export class World {
     this.farMesh = this.buildFar();
   }
 
-  /**
-   * Raw dune field, no road. Transverse dunes with a gentle windward face and a steep slip
-   * face, wavering crests, a big rolling base, the Great Dune and the mountains of sand at the rim.
-   */
-  dunes(x: number, z: number) {
-    const n1 = this.n1, n2 = this.n2, n3 = this.n3;
-    const ca = Math.cos(0.6), sa = Math.sin(0.6);
-    const u = x * ca + z * sa, v = -x * sa + z * ca; // u runs downwind
-    let h = 9 * n1(x / 420, z / 420) + 4 * n2(x / 170, z / 170);
-    // transverse dunes
-    const warp = 0.55 * n3(u / 260, v / 260) + 0.12 * Math.sin(v / 47 + n1(v / 90, u / 300) * 2);
-    const w = u / 92 + warp;
-    const s = w - Math.floor(w);
-    const prof = s < 0.72 ? smoothstep(0, 0.72, s) : 1 - smoothstep(0.72, 1, s) ** 0.8;
-    const amp = 3.5 + 5.5 * (n2(v / 210 + 3, u / 500) * 0.5 + 0.5);
-    h += amp * prof;
-    // smaller dunelets riding on top
-    const w2 = u / 31 + 0.8 * n1(u / 80, v / 60);
-    const s2 = w2 - Math.floor(w2);
-    h += 0.9 * (s2 < 0.7 ? smoothstep(0, 0.7, s2) : 1 - smoothstep(0.7, 1, s2));
-    h += 0.35 * n2(x / 9, z / 9);
-    // the Great Dune the track climbs
-    h += 27 * Math.exp(-(((x - 300) / 95) ** 2 + ((z - 150) / 120) ** 2));
-    // star-dune mountains at the rim
-    const d = Math.hypot(x, z);
-    h += smoothstep(360, 500, d) * 38 * (0.55 + 0.45 * n2(x / 90, z / 90));
-    return h;
-  }
+  /** Raw ground, no road: the map's height field. */
+  dunes(x: number, z: number) { return MAP.height(this.noises, x, z); }
 
   private bake() {
     const half = WORLD_SIZE / 2;
@@ -573,7 +470,7 @@ export class World {
 
   /** Distant desert beyond the play area: a polar ring that continues the dunes to the horizon. */
   private buildFar() {
-    const R0 = 470, R1 = 3200, NA = 240, NR = 56;
+    const R0 = 470, R1 = 3200, NA = 360, NR = 64;
     const pos = new Float32Array(NA * NR * 3);
     for (let r = 0; r < NR; r++) {
       const rr = R0 + (R1 - R0) * Math.pow(r / (NR - 1), 1.9);
@@ -583,7 +480,8 @@ export class World {
         const k = r * NA + a;
         const far = smoothstep(700, 1500, rr);
         let h = this.dunes(x, z) - 0.4;
-        h = h * (1 - far) + (8 + 14 * this.n1(x / 600, z / 600) + 10 * this.n2(x / 230, z / 230)) * far;
+        const horizon = MAP.far ? MAP.far(this.noises, x, z) : 8 + 14 * this.n1(x / 600, z / 600) + 10 * this.n2(x / 230, z / 230);
+        h = h * (1 - far) + horizon * far;
         pos[k * 3] = x; pos[k * 3 + 1] = h; pos[k * 3 + 2] = z;
       }
     }

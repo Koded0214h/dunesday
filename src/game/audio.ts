@@ -190,6 +190,31 @@ export class Sfx {
     this.drum(this.master, this.ctx.currentTime, 0.7, 'low', []);
   }
   whoosh() { this.noise(0.5, 600, 1.2, 0.5, 2400); }
+  // ---- the Shattered World --------------------------------------------------------------------
+  /** The leviathan's cry: a metallic shriek sliding down over a huge, grinding roar. */
+  leviathan(vol = 1) {
+    if (!this.ctx || this.muted || vol <= 0) return;
+    const v = Math.min(1, vol);
+    this.blip(1400, 1.1, 'sawtooth', 0.05 * v, -900);
+    this.blip(1460, 1.0, 'square', 0.03 * v, -1000);
+    this.blip(62, 1.8, 'sawtooth', 0.22 * v, -24);
+    this.blip(41, 2.0, 'square', 0.16 * v, -12);
+    this.noise(1.4, 700, 0.9, 0.3 * v, -500);
+  }
+  /** The beacon's pulse: a bright, rising ping with a little shimmer. */
+  beacon() { this.blip(660, 0.22, 'sine', 0.12, 660); this.blip(1320, 0.14, 'triangle', 0.04, 600); }
+  /** A sorcerer's portal: a crackling rush of sparks. */
+  portal() { this.noise(0.7, 1800, 1.4, 0.45, -1300); this.noise(0.4, 5200, 3, 0.18, -3000); this.blip(330, 0.5, 'sine', 0.08, 330); }
+  /** A piece of the moon on its way down. */
+  meteorWarn() { this.blip(1800, 1.1, 'sine', 0.05, -1500); }
+  /** ...and landing. */
+  impact(vol = 1) {
+    if (!this.ctx || this.muted || vol <= 0) return;
+    const v = Math.min(1, vol);
+    this.noise(1.1, 200, 0.6, 0.9 * v, -150);
+    this.blip(48, 0.9, 'sine', 0.35 * v, -20);
+    this.noise(0.5, 2400, 1.2, 0.15 * v, -2000);
+  }
   missile() { this.noise(0.9, 900, 0.8, 0.35, -500); this.blip(220, 0.6, 'sawtooth', 0.05, 400); }
   boom() { this.noise(0.8, 160, 0.7, 0.9, -110); this.blip(60, 0.7, 'sine', 0.3, -30); }
   zap() { this.noise(0.35, 3200, 2, 0.4, -2000); this.blip(1200, 0.18, 'square', 0.06, -900); }
@@ -216,13 +241,14 @@ export class Sfx {
    * moving i–VI–VII–i, and a solo voice that climbs and soars over the climax.
    * Returns a stop function (fades out).
    */
-  wormRide(dur: number): () => void {
+  wormRide(dur: number, heroic = false): () => void {
     const ctx = this.ctx;
     if (!ctx || this.muted) return () => {};
     const t0 = ctx.currentTime + 0.05, end = t0 + dur + 1;
     const srcs: AudioScheduledSourceNode[] = [];
     const bus = ctx.createGain();
-    const custom = this.clips.get('wormride');
+    // the Shattered World's leviathan ride gets the synthesised piece in a heroic major key, never the desert clip
+    const custom = heroic ? undefined : this.clips.get('wormride');
     if (custom) {
       // play it as-is: no reverb, a short fade in so it lands on the moment
       const { start, volume } = this.rideCfg;
@@ -290,14 +316,15 @@ export class Sfx {
 
       // the choir: Dm – Bb – C – Dm, "ooh" until the climax, then it opens to "aah"
       const D3 = 146.83, A3 = 220, D4 = 293.66, F4 = 349.23, Bb2 = 116.54, F3 = 174.61, C3 = 130.81, G3 = 196, C4 = 261.63, E4 = 329.63, A4 = 440;
-      const chords: [number, number[]][] = [[0.3, [D3, A3, D4, F4]], [3.4, [Bb2, F3, D4, F4]], [5.4, [C3, G3, C4, E4]], [CL, [D3, A3, D4, A4]]];
+      const Fs4 = 369.99;
+      const chords: [number, number[]][] = [[0.3, [D3, A3, D4, heroic ? Fs4 : F4]], [3.4, [Bb2, F3, D4, F4]], [5.4, [C3, G3, C4, E4]], [CL, [D3, A3, D4, A4]]];
       for (let v = 0; v < 4; v++) {
         this.voice(bus, chords.map(([x, c]) => [T(x), c[v], 0.25] as [number, number, number]), T(0.3), t0 + dur, v === 0 ? 0.07 : 0.055, srcs,
           { ensemble: 3, vibrato: 0.006, vowelAt: T(CL), from: 'ooh', to: 'aah', attack: 1.2 });
       }
 
       // the solo voice: holds, swells upward, falls back, climbs and soars over the climax
-      const D5 = 587.33, E5 = 659.25, F5 = 698.46, G4 = 392;
+      const D5 = 587.33, E5 = 659.25, F5 = heroic ? 739.99 : 698.46, G4 = 392;
       this.voice(bus, [
         [T(0.5), D4, 0], [T(1.8), D4, 0], [T(2.6), A4, 0.8], [T(3.5), A4, 0], [T(3.9), G4, 0.35], [T(4.3), F4, 0.3],
         [T(4.9), F4, 0], [T(5.6), A4, 0.7], [T(6.0), A4, 0], [T(CL), D5, 1.2], [T(8.6), D5, 0], [T(9.2), F5, 0.6],

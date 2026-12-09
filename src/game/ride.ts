@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { MAP } from './maps';
 import { WormBody, buildHead, type WormHead } from './worm';
 import { buildRider, type HeroFigure } from './heroes';
 import type { Car } from './car';
@@ -17,8 +18,8 @@ const RISE = 0.8; // seconds to erupt
 const DIVE = 1.1; // seconds to sink once the ride is over
 export const HEAD_AHEAD = 4.8; // the mouth is this far in front of the car
 
-const SAND = new THREE.Color('#d9a467');
-const SAND_PALE = new THREE.Color('#ecc996');
+const SAND = new THREE.Color(MAP.dust.sand);
+const SAND_PALE = new THREE.Color(MAP.dust.pale);
 const LIFE_GLOW = new THREE.Color(0.5, 1.8, 3.2);
 
 class RideWorm {

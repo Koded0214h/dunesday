@@ -11,9 +11,18 @@ npm run dev
 
 Open **https://localhost:5173** and accept the self-signed certificate warning. HTTPS is required for phone gyro steering.
 
+### Split screen or multiplayer
+The switch above the QR code in the lobby decides what a phone becomes when it scans the code (remembered on that screen):
+- **SPLIT SCREEN**: every phone is a controller and everyone races on this screen, split up to 8 ways.
+- **MULTIPLAYER**: every phone gets its own screen (camera, HUD, minimap) and races in the same session.
+
+Other computers or TVs can always join a session by typing its code into **JOIN SESSION**, and each of them can have
+its own split screen of phones.
+
 ### Phone controller
 1. Make sure the phone is on the same Wi-Fi as the computer.
-2. Scan the QR code on the game screen, or open `https://<your-LAN-IP>:5173/controller.html` and type the 4-letter code.
+2. Set the lobby switch to **SPLIT SCREEN** and scan the QR code, or open `https://<your-LAN-IP>:5173/controller.html`
+   and type the 4-letter code.
 3. Accept the certificate warning on the phone, pick a steering mode (**Tilt**, **Buttons** or **Joystick**), then tap **Connect**.
 4. Press **START** on the phone.
 
@@ -24,6 +33,7 @@ dashboard (speed, map, bars, the driver picker in the lobby) in the middle, and 
 button in the corner is **NOS** (or **GAS** with AUTO GAS off). Round it, one roll of the thumb away, are BRAKE, DRIFT,
 your two **powers** (their rims fill as the charge builds and glow when ready) and the **THUMPER** (its rim is your honour bar).
 During the Maker Trial the power buttons turn green once the worm is in range: any of them rides it.
+Lap someone and you're immune to their powers: they can't target you, and their shots pass straight through.
 **SIZE** (top bar) resizes the buttons: all of them (70-140 %) and the big one on its own; it's remembered on the phone. The phone buzzes when your powers are
 ready, when you hit full honour and when it's time to hook.
 
@@ -62,6 +72,44 @@ ready, when you hit full honour and when it's time to hook.
   a Coriolis storm building in the east, Wadi Rum-style jebels, ornithopters on patrol, a carryall that lifts the harvester
   clear when a worm comes, thumpers drumming in the deep desert, and a worm cruising the dunes with Fremen riders.
 - 8 racers per race. When nobody is playing, the title screen runs an attract race with cinematic cameras.
+
+### Maps
+**MAP** in the lobby opens the map picker. In a session the host picks, and every screen moves to that map (the page
+reloads into it, keeping its seat and its phones). Each screen remembers the last map.
+- **Arrakis**: the Arrakeen Run above, at golden hour.
+- **Shattered World** (~2.4 km): a broken planet at dusk, where a great battle shattered the crust and pulled its moon
+  down. It plays and looks nothing like Arrakis:
+  - **The ground**: no sand. Plates of dark bedrock heaved and tilted at angles, ochre dust drifted over the flats, black
+    cracks, and here and there the molten core glowing up through them. The old roads are basalt slabs with a line of cold
+    light still burning along each edge; the track arrows are cyan. At the rim the crust is shoved up into tilted shards.
+  - **The sky**: heavy gold haze low down, teal overhead, a planetary ring system arcing across it (with the planet's
+    shadow on it), a second small moon, a belt of drifting debris, and the broken moon trailing its pieces.
+  - **The course**: the Citadel Steps (under a start gate whose lintel floats) → the Dead Road → **the Fallen Ring** (fast
+    sweepers under the Great Arch) → **the Tower Graveyard** (a toppled tower across the road, a rubble slalom, the slab
+    jump) → **the Crash Site** (a hairpin round a burning starship) → **the Rift** (a canyon, then the Fissure: jump the
+    molten gap) → **Moonfall** → **the Gravity Well** (a raised causeway under floating rock and ruin) → **the Last Hall**
+    (chicanes between canyon walls).
+  - **Its own hazards**:
+    - **Moonfall**: the moon is still coming down. On the Moonfall stretch (and now and then anywhere in the open) a
+      ring of gold light marks the road where a piece will land; 1.7 s later a fireball hits it and throws whatever is
+      inside. Swerve. The host calls them and every screen sees the same strikes; the sharper AI drivers dodge too.
+    - **Low gravity** in the Gravity Well (42 %): the ramps throw you high and far. Don't float off the causeway.
+    - **Sorcerers' portals in awkward places**: six spinning rings of sparks, none of them on the racing line. Get
+      through one (either way) and you come out further round the course with three seconds of turbo, while a ring
+      flashes open behind you. THE ARCH GATE (off the far left edge of the Great Arch ramp: take it wide, flat out),
+      THE GRAVEYARD GAP (side-on at the edge of the boulder slalom), THE WRECK RING (out on the rough inside of the
+      Crash Site hairpin), THE FISSURE GATE (over the Fissure, hard against the canyon wall: jump the gap on the
+      wrong side), THE CRATER RIM (up a crater rim beside Moonfall, where the strikes land) and THE SKY GATE (high over
+      the Gravity Well ramp: only a flat-out, low-gravity leap reaches it). Driving the normal line you'll miss them all.
+  - **The Leviathan instead of the sandworm**: a colossal armoured sky-serpent (gunmetal plates, bronze edges, cold
+    light in its seams, blades down its back, fins, a tail fluke, a skull with tusks, rows of eyes and a jaw that drops
+    open). It tears a rift in the sky and pours out of it, swims down toward its prey, picks its spot (a red ring on the
+    ground) and dives across it, skimming the ground, then climbs away into another rift. Same rules as the worm: it
+    hunts the noisy and the leader, and cover (the rock sections) saves you. A giant one crosses the far sky now and then.
+  - **Its own words**: OXYGEN instead of water, AETHER instead of spice, VALOR instead of honour, a BEACON instead of the
+    thumper (light it at full valor, the leviathan comes out of a rift, hook it when it turns green, and ride it on its
+    back low over the ground). The ride music is the synthesised piece in a heroic major key (never the desert clip).
+- `/?map=shattered` or `/?map=arrakis` opens a map directly (for testing).
 
 ## Mechanics
 - **Spice** = boost fuel. Collect the glowing melange motes and hold boost to burn it.
@@ -119,6 +167,9 @@ ready, when you hit full honour and when it's time to hook.
   lighter boulders below the high tier; small car parts drop out for far-off cars and never cast shadows; one shadow
   update per frame however many players share the screen (every other frame on low); a lighter terrain shader on low.
   On a typical race frame that took the phone tier from ~2.1M triangles / ~560 draw calls to ~0.8M / ~390.
+- Dust on phones: a small screen fills up fast, and your own car's plume sits between the camera and the car. On touch
+  screens dust thins out much sooner near the camera, puffs are lighter and smaller, other cars kick up less, and big
+  bursts (worm breaches, landings) are trimmed. Sparks, spice and boost glows are untouched.
 
 ## Debug URLs
 - `/?demo`: the player car drives itself
@@ -133,11 +184,18 @@ ready, when you hit full honour and when it's time to hook.
 server/relay.ts      WebSocket relay that pairs the phone with the game screen (Vite plugin)
 src/main.ts          bootstrap + phone link
 src/controller.ts    phone controller page
-src/game/world.ts    track layout, sections, banking, heightfield dunes, rock safe zones
+src/game/maps.ts     the maps: each circuit, height field, ground/rock colours, sky and light; which one is loaded
+src/game/world.ts    track geometry, sections, banking, the heightfield, rock safe zones (from the loaded map)
 src/game/terrain.ts  procedural sand / road / rock shader
 src/game/env.ts      sky, height fog, sun, image-based lighting
 src/game/post.ts     bloom, sun glare, grading, speed blur
-src/game/props.ts    canyon walls, jebels, Sietch Tabr, harvester wreck, testing station, Arrakeen gate, cairns, spice seams/blows
+src/game/props.ts    shared scenery (canyon walls, boulders, beacons, spice seams/blows, path arrows) + the Arrakis landmarks
+src/game/shattered.ts  the Shattered World: ring megastructures, towers, crashed ship, lava, floating debris, ruins, meteors
+src/game/leviathan.ts  the Shattered World's leviathan: the hunter, the ridden one, the beacon call
+src/game/leviathanModel.ts  the leviathan's armoured body, fins and head
+src/game/portalFx.ts   spark-ring portals and the leviathan's void rifts (shaders)
+src/game/portals.ts    sorcerers' portals in awkward spots: teleport + boost (Shattered World)
+src/game/moonfall.ts   pieces of the moon striking the road (Shattered World)
 src/game/dune.ts     Shield Wall, Arrakeen Keep, spaceport, ornithopters, harvester + carryall, worm riders, thumpers, storm
 src/game/cars.ts     the four car classes, wheels, liveries
 src/game/heroes.ts   driver roster, rig, costumes, poses (incl. the worm-riding pose)

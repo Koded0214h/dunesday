@@ -1,5 +1,8 @@
 import type { Track, RockZone } from './world';
 import type { Hero } from './heroes';
+import { MAP } from './maps';
+
+const W = MAP.words;
 import { loadBtnSize, sizePanelHtml, bindSizePanel, type BtnSize } from '../btnsize';
 
 const ord = (n: number) => (n === 1 ? 'ST' : n === 2 ? 'ND' : n === 3 ? 'RD' : 'TH');
@@ -16,7 +19,7 @@ export interface HudState {
   honour: number; // 0..100 (Fremen honour toward the Maker Trial)
 }
 
-export interface Standing { name: string; color: string; time: number | null; estimate: boolean; mine: boolean; score: number | null; racing: boolean }
+export interface Standing { name: string; color: string; time: number | null; estimate: boolean; mine: boolean; score: number | null; racing: boolean; lap?: string }
 export interface LobbyPlayer { name: string; color: string; device: string; mine: boolean; host: boolean; hero?: string }
 export interface Viewport { x: number; y: number; w: number; h: number }
 
@@ -39,6 +42,7 @@ class Panel {
   }
   place(v: Viewport, name: string, color: string) {
     Object.assign(this.el.style, { left: `${v.x}px`, top: `${v.y}px`, width: `${v.w}px`, height: `${v.h}px` });
+    this.el.classList.toggle('small', v.w < 440 || v.h < 260); // 6-8 players: tighter text
     const n = this.el.querySelector('.vp-name') as HTMLElement;
     n.textContent = name;
     n.style.color = color;
@@ -99,16 +103,16 @@ export class Hud {
           <ol class="board"></ol>
         </div>
         <div class="tc">
-          <div class="heat"><div class="heat-label"><i class="worm-ico"></i>WORMSIGN</div><div class="heat-bar"><i></i><div class="ticks"></div></div></div>
-          <div class="warn">⚠ SHAI-HULUD ⚠</div>
+          <div class="heat"><div class="heat-label"><i class="worm-ico${MAP.creature === 'leviathan' ? ' lev-ico' : ''}"></i>${W.sign}</div><div class="heat-bar"><i></i><div class="ticks"></div></div></div>
+          <div class="warn">⚠ ${W.creature} ⚠</div>
           <div class="banner"><b></b><span></span></div>
         </div>
         <canvas class="minimap" width="200" height="200"></canvas>
         <div class="bl">
-          <div class="meter water"><span>WATER</span><div class="bar"><i></i></div></div>
-          <div class="meter spice"><span>SPICE</span><div class="bar"><i></i></div></div>
+          <div class="meter water"><span>${W.water}</span><div class="bar"><i></i></div></div>
+          <div class="meter spice"><span>${W.spice}</span><div class="bar"><i></i></div></div>
           <div class="meter armor"><span>ARMOR</span><div class="bar"><i></i></div></div>
-          <div class="meter honour"><span>HONOUR</span><div class="bar"><i></i></div></div>
+          <div class="meter honour"><span>${W.honour}</span><div class="bar"><i></i></div></div>
         </div>
         <div class="br">
           <svg class="gauge" viewBox="0 0 200 200">
@@ -127,7 +131,7 @@ export class Hud {
           <div class="ab-btns">
             <button class="ab-btn ab-atk" data-m="atk"><kbd>Q</kbd><i>⚔</i><span></span></button>
             <button class="ab-btn ab-def" data-m="def"><kbd>E</kbd><i>🛡</i><span></span></button>
-            <button class="ab-btn ab-thump" data-m="thump"><kbd>T</kbd><i>⬇</i><span><em class="ab-long">PLANT </em>THUMPER</span></button>
+            <button class="ab-btn ab-thump" data-m="thump"><kbd>T</kbd><i>⬇</i><span><em class="ab-long">${MAP.creature === 'leviathan' ? 'LIGHT ' : 'PLANT '}</em>${W.thumper}</span></button>
           </div>
         </div>
         <div class="trial hidden">
@@ -148,7 +152,7 @@ export class Hud {
           <div class="tbtn tw-slot" data-t="drift"><i>↯</i><b>DRIFT</b></div>
           <div class="tbtn tw-slot tw-power" data-m="atk"><i>⚔</i><b class="tw-atk">ATTACK</b></div>
           <div class="tbtn tw-slot tw-power" data-m="def"><i>🛡</i><b class="tw-def">DEFEND</b></div>
-          <div class="tbtn tw-slot tw-thump" data-m="thump"><i>⬇</i><b>THUMPER</b></div>
+          <div class="tbtn tw-slot tw-thump" data-m="thump"><i>⬇</i><b>${W.thumper}</b></div>
         </div>
       </div>
       <div class="menu">
@@ -161,7 +165,11 @@ export class Hud {
           <div class="pair">
             <div class="qr"><img alt="" /></div>
             <div class="pair-info">
-              <div class="step">Scan to race on your phone</div>
+              <div class="pmode" role="radiogroup" aria-label="How phones play">
+                <button class="pm" data-pm="pad" role="radio" title="Phones are controllers; up to 8 players share this screen"><b>SPLIT SCREEN</b><span>phones = controllers</span></button>
+                <button class="pm" data-pm="screen" role="radio" title="Every phone races on its own screen"><b>MULTIPLAYER</b><span>phone = own screen</span></button>
+              </div>
+              <div class="step scan">Scan to race on your phone</div>
               <div class="step">Session code</div>
               <div class="code">····</div>
               <div class="url"></div>
@@ -178,6 +186,7 @@ export class Hud {
           </div>
         </div>
         <div class="menu-btns">
+          <button class="mapbtn ghost">MAP: <b class="map-name"></b></button>
           <button class="driver ghost">DRIVER: <b class="driver-name"></b></button>
           <button class="go">START RACE</button>
         </div>
@@ -336,6 +345,53 @@ export class Hud {
   get fullscreenButtons() { return [this.el.fs, this.el.fsbtn]; }
   get installButton() { return this.el.install; }
   /** A short explanation in a dismissable card (install steps and the like). */
+  /** The lobby heading's small lines, in the map's words. */
+  setBrand(kicker: string, tag: string) {
+    this.root.querySelector('.brand .kicker')!.textContent = kicker;
+    this.root.querySelector('.brand .tag')!.textContent = tag;
+  }
+
+  /** The lobby's MAP button: the current map, and whether this screen may change it (the host picks for everyone). */
+  setMap(name: string, canPick: boolean) {
+    const b = this.root.querySelector<HTMLButtonElement>('.mapbtn')!;
+    b.querySelector('.map-name')!.textContent = name;
+    b.classList.toggle('locked', !canPick);
+    b.title = canPick ? 'Choose the map' : 'The host picks the map';
+  }
+  onMapButton(f: () => void) { this.root.querySelector('.mapbtn')!.addEventListener('click', f); }
+
+  /** The map picker: one card per map, the current one marked. */
+  pickMap(maps: { id: string; name: string; tag: string }[], current: string, canPick: boolean, choose: (id: string) => void) {
+    const m = document.createElement('div');
+    m.className = 'modal';
+    m.innerHTML = `<div class="sheet maps"><h3>CHOOSE THE MAP</h3><p class="note"></p><div class="mapcards"></div><button class="x ghost small" aria-label="Close">✕</button></div>`;
+    m.querySelector('.note')!.textContent = canPick ? 'Everyone in the session races on the map you pick.' : 'The host picks the map for everyone in the session.';
+    const cards = m.querySelector('.mapcards')!;
+    for (const mp of maps) {
+      const c = document.createElement('button');
+      c.className = `mapcard map-${mp.id}${mp.id === current ? ' on' : ''}`;
+      c.disabled = !canPick;
+      c.innerHTML = `<i class="swatch"></i><b></b><span></span><em>${mp.id === current ? 'RACING HERE' : canPick ? 'TAP TO TRAVEL' : ''}</em>`;
+      c.querySelector('b')!.textContent = mp.name;
+      c.querySelector('span')!.textContent = mp.tag;
+      c.addEventListener('click', () => { close(); if (mp.id !== current) choose(mp.id); });
+      cards.appendChild(c);
+    }
+    const close = () => m.remove();
+    m.addEventListener('pointerdown', (e) => { if (e.target === m) close(); });
+    m.querySelector('.x')!.addEventListener('click', close);
+    document.body.appendChild(m);
+  }
+
+  /** Full-screen card while the page reloads into another map. */
+  travel(name: string) {
+    const d = document.createElement('div');
+    d.className = 'travel';
+    d.innerHTML = '<span>TRAVELLING TO</span><b></b>';
+    d.querySelector('b')!.textContent = name;
+    document.body.appendChild(d);
+  }
+
   info(title: string, text: string) {
     const m = document.createElement('div');
     m.className = 'modal';
@@ -438,6 +494,21 @@ export class Hud {
     if (v && !was) this.layoutWheel();
   }
   showSelect(v: boolean) { this.el.select.classList.toggle('hidden', !v); }
+
+  /** How phones that scan the code play: as controllers for split screen here, or as their own screens. */
+  setPhoneMode(m: 'pad' | 'screen', pads: number) {
+    this.root.querySelectorAll<HTMLElement>('.pm').forEach((b) => {
+      const on = b.dataset.pm === m;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-checked', String(on));
+    });
+    this.root.querySelector('.step.scan')!.textContent = m === 'pad'
+      ? `Scan with each phone · ${pads}/8 joined`
+      : 'Scan to race on your own phone';
+  }
+  onPhoneMode(f: (m: 'pad' | 'screen') => void) {
+    this.root.querySelectorAll<HTMLElement>('.pm').forEach((b) => b.addEventListener('click', () => f(b.dataset.pm as 'pad' | 'screen')));
+  }
 
   setPairing(code: string, url: string, qrDataUrl: string, moreIps: boolean) {
     this.el.code.textContent = code;
@@ -566,7 +637,31 @@ export class Hud {
         return `<li class="${r.player ? 'me' : ''}"><b>${k + 1}</b><i style="background:${r.color}"></i><span>${escapeHtml(r.name)}</span></li>`;
       }).join('');
     }
+    const now = performance.now();
+    if (now - this.fitAt > 500) { this.fitAt = now; this.fitLeft(); }
     this.drawSpeedLines(s.speed, s.boosting);
+  }
+
+  private fitAt = 0;
+  /**
+   * Keep the power dial off the race board. The board grows with the field and the dial sits
+   * mid-left, so on shorter windows (most laptops) they'd overlap: the dial goes under the board,
+   * or beside it when there's no room above the meters.
+   */
+  private fitLeft() {
+    const ab = this.root.querySelector<HTMLElement>('.ability');
+    if (!ab) return;
+    ab.style.removeProperty('top'); ab.style.removeProperty('left'); ab.style.removeProperty('transform');
+    const b = this.el.board.getBoundingClientRect();
+    if (!b.height || ab.classList.contains('hidden')) return; // no board (small screens, split screen): the stylesheet's spot
+    const a = ab.getBoundingClientRect();
+    if (a.top >= b.bottom + 8) return;
+    const par = (ab.offsetParent as HTMLElement | null)?.getBoundingClientRect() ?? new DOMRect();
+    const meters = this.el.hud.querySelector<HTMLElement>('.bl')?.getBoundingClientRect();
+    const below = b.bottom + 10;
+    ab.style.transform = 'none';
+    if (!meters?.height || below + a.height <= meters.top - 8) ab.style.top = `${below - par.top}px`;
+    else { ab.style.top = `${b.top - par.top}px`; ab.style.left = `${b.right + 14 - par.left}px`; }
   }
 
   private clearLines() { this.lines.clearRect(0, 0, this.linesCv.width, this.linesCv.height); }
@@ -648,20 +743,30 @@ export class Hud {
     }
   }
 
-  showResults(list: Standing[], final: boolean, face = '') {
-    this.el.results.classList.remove('hidden');
-    (this.el.results.querySelector('h2') as HTMLElement).textContent = final ? 'RESULTS' : 'FINISHED · RACE IN PROGRESS';
-    this.el.again.classList.toggle('disabled', !final);
-    (this.el.resFace as HTMLImageElement).src = face;
-    this.el.resFace.style.display = face ? '' : 'none';
-    this.el.list.innerHTML = list.map((s, i) => `
+  private resHtml = '';
+  /** `refresh`: the list is already up, just bring it up to date (no entrance animation, untouched if nothing changed). */
+  showResults(list: Standing[], final: boolean, face = '', refresh = false) {
+    const html = list.map((s, i) => `
       <li class="${s.mine ? 'me' : ''} ${i < 3 ? 'p' + (i + 1) : ''}" style="animation-delay:${i * 70}ms">
         <span class="rk">${i + 1}</span>
         <span class="sw" style="background:${s.color}"></span>
         <span class="nm">${escapeHtml(s.name)}</span>
         <span class="sc">${s.score !== null ? `${s.score.toLocaleString()} PTS` : ''}</span>
-        <span class="tm">${s.racing ? '<em>racing…</em>' : s.time === null ? 'DNF' : (s.estimate ? '~' : '') + fmtTime(s.time)}</span>
+        <span class="tm">${s.racing ? `<em>${s.lap ?? 'racing…'}</em>` : s.time === null ? 'DNF' : (s.estimate ? '~' : '') + fmtTime(s.time)}</span>
       </li>`).join('');
+    if (refresh) {
+      if (html === this.resHtml || this.el.results.classList.contains('hidden')) return;
+      this.el.list.classList.add('still');
+    } else {
+      this.el.results.classList.remove('hidden');
+      (this.el.results.querySelector('h2') as HTMLElement).textContent = final ? 'RESULTS' : 'FINISHED · RACE IN PROGRESS';
+      this.el.again.classList.toggle('disabled', !final);
+      (this.el.resFace as HTMLImageElement).src = face;
+      this.el.resFace.style.display = face ? '' : 'none';
+      this.el.list.classList.remove('still');
+    }
+    this.resHtml = html;
+    this.el.list.innerHTML = html;
   }
   hideResults() { this.el.results.classList.add('hidden'); }
 }

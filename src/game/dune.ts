@@ -4,7 +4,7 @@ import { loft, merge } from './cars';
 import { rockMaterial, pbr, type Smashable } from './props';
 import { objectShow } from './wreck';
 import { buildFremen } from './heroes';
-import { WormBody, buildHead, type Worm } from './worm';
+import { WormBody, buildHead, type Hunter } from './worm';
 import { mulberry32, type World, type Collider } from './world';
 import { GLSL_NOISE } from './terrain';
 import type { Particles } from './fx';
@@ -283,7 +283,7 @@ class SpiceHarvest {
   private wormDone = false;
   particleRate = 1;
 
-  constructor(scene: THREE.Scene, private world: World, private fx: Particles, private colossus: Worm, colliders: Collider[]) {
+  constructor(scene: THREE.Scene, private world: World, private fx: Particles, private colossus: Hunter, colliders: Collider[]) {
     const tr = world.track;
     const i = tr.cpToSample(29.5);
     let best = tr.pointAt(i, 140);
@@ -536,8 +536,9 @@ export interface DuneWorld {
   update(dt: number, time: number, focus: THREE.Vector3, leader: THREE.Vector3): void;
   /** Low tier (phones): cheaper worm reshaping, fewer particles, one less ornithopter. */
   setLowDetail(low: boolean): void;
-  showroomThopter: Thopter;
-  debug: { cruiser: unknown; harvest: unknown };
+  /** Parked behind the driver pedestal in the lobby (Arrakis). */
+  showroomThopter?: Thopter;
+  debug: Record<string, unknown>;
 }
 
 /** Crashed ornithopters lying across the road: something to swerve around on the fast stretches. */
@@ -570,7 +571,7 @@ function buildWrecks(scene: THREE.Scene, world: World, colliders: Collider[], sm
   return out;
 }
 
-export function buildDune(scene: THREE.Scene, world: World, fx: Particles, colossus: Worm, colliders: Collider[], smash: Smashable[]): DuneWorld {
+export function buildDune(scene: THREE.Scene, world: World, fx: Particles, colossus: Hunter, colliders: Collider[], smash: Smashable[]): DuneWorld {
   buildShieldWall(scene);
   buildArrakeen(scene, world);
   const stormMat = buildStorm(scene);

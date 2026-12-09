@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { MAP } from './maps';
 import type { Collider, World } from './world';
 import type { Particles } from './fx';
 
@@ -48,9 +49,9 @@ export function objectShow(o: THREE.Object3D, height = 3) {
   };
 }
 
-export const ROCK_TINT = new THREE.Color('#9a6a46');
-const DUST = new THREE.Color('#d9a467');
-const DUST_PALE = new THREE.Color('#ecc996');
+export const ROCK_TINT = new THREE.Color(MAP.id === 'arrakis' ? '#9a6a46' : '#5e4234');
+const DUST = new THREE.Color(MAP.dust.sand);
+const DUST_PALE = new THREE.Color(MAP.dust.pale);
 const MAX_CHUNKS = 260;
 const DOWN_MIN = 2.5; // seconds flat before anything rises again
 const RISE_TIME = 1.1;

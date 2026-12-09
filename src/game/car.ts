@@ -135,6 +135,10 @@ export class Car {
   sector = 0;
   nextSector = 0;
   wormImmune = 0; // seconds of grace after a respawn/hit
+  /** Gravity as a fraction of normal (the Shattered World's Gravity Well is weaker). */
+  grav = 1;
+  /** Seconds before this car can go through another portal. */
+  portalCool = 0;
   resetCooldown = 0;
   stuckT = 0;
   edgeT = 0;
@@ -386,7 +390,7 @@ export class Car {
     // vertical follow speed from the centre height (smooth), not the 4-wheel max (which jumps
     // when the supporting axle switches and caused micro-hops)
     const slopeVy = Math.max(-30, Math.min(18, (world.height(this.pos.x, this.pos.z) - prevCentre) / dt));
-    this.vy -= GRAVITY * dt;
+    this.vy -= GRAVITY * this.grav * dt;
     this.pos.y += this.vy * dt;
     if (this.pos.y <= newGround) {
       if (!this.grounded && this.airTime > 0.35) {
@@ -459,7 +463,7 @@ export class Car {
     const r = (v: number, p = 100) => Math.round(v * p) / p;
     return [this.id, r(this.pos.x), r(this.pos.y), r(this.pos.z), r(this.vel.x), r(this.vy), r(this.vel.z),
       r(this.yaw, 1000), r(this.yawRate, 1000), r(this.input.steer), flags, this.lap, this.idx,
-      r(this.finishTime), Math.round(this.heat), Math.round(this.water), Math.round(this.spice)];
+      r(this.finishTime, 1000), Math.round(this.heat), Math.round(this.water), Math.round(this.spice)];
   }
 
   static parseSnapshot(a: (number | string)[]): { id: string; s: NetState } {

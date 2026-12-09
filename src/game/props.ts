@@ -3,6 +3,10 @@ import { createNoise3D } from 'simplex-noise';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GLSL_NOISE, GLSL_ROCK } from './terrain';
 import { mulberry32, type World, type Collider, SECTIONS } from './world';
+import { MAP } from './maps';
+
+/** Arrakis-only landmarks (the Shattered World builds its own in shattered.ts). */
+const ARR = MAP.id === 'arrakis';
 import { buildFremen } from './heroes';
 import { instanceShow, ROCK_TINT } from './wreck';
 
@@ -12,7 +16,7 @@ const fbm3 = (x: number, y: number, z: number) =>
 
 
 /** Merge anything: keeps position + normal (+ colour, filled white when missing). */
-function mergeAll(geos: THREE.BufferGeometry[]) {
+export function mergeAll(geos: THREE.BufferGeometry[]) {
   const withColor = geos.some((g) => g.attributes.color);
   const clean = geos.map((g) => {
     const x = g.index ? g.toNonIndexed() : g.clone();
@@ -95,7 +99,7 @@ export function pbr(color: string, roughness = 0.6, metalness = 0, extra: Partia
 // ---------------------------------------------------------------------------
 
 /** Vertex colour = ambient occlusion: dark at the foot and in hollows. */
-function aoColors(geo: THREE.BufferGeometry, ao: (x: number, y: number, z: number, i: number) => number) {
+export function aoColors(geo: THREE.BufferGeometry, ao: (x: number, y: number, z: number, i: number) => number) {
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const col = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i++) {
@@ -181,7 +185,7 @@ export function sculptColumn(o: {
 }
 
 /** Tube along a curve whose radius follows `r(t)` and is roughened with noise. */
-function sculptTube(curve: THREE.Curve<THREE.Vector3>, segs: number, radial: number, r: (t: number) => number, rough: number, seed: number) {
+export function sculptTube(curve: THREE.Curve<THREE.Vector3>, segs: number, radial: number, r: (t: number) => number, rough: number, seed: number) {
   const geo = new THREE.TubeGeometry(curve, segs, 1, radial, false);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const c = new THREE.Vector3(), v = new THREE.Vector3();
@@ -201,7 +205,7 @@ function sculptTube(curve: THREE.Curve<THREE.Vector3>, segs: number, radial: num
 }
 
 /** `detail` 3 = 1280 triangles (close-up hero rocks), 2 = 320, 1 = 80 (pebbles). */
-function boulderGeometry(seed: number, detail = 3) {
+export function boulderGeometry(seed: number, detail = 3) {
   let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(1, detail);
   g = mergeVertices(g);
   const pos = g.attributes.position as THREE.BufferAttribute;
@@ -216,7 +220,7 @@ function boulderGeometry(seed: number, detail = 3) {
   return g;
 }
 
-function shadowed<T extends THREE.Object3D>(o: T, cast = true, receive = true) {
+export function shadowed<T extends THREE.Object3D>(o: T, cast = true, receive = true) {
   o.traverse((c) => { if ((c as THREE.Mesh).isMesh) { c.castShadow = cast; c.receiveShadow = receive; } });
   return o;
 }
@@ -393,14 +397,16 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
       scene.add(shadowed(m));
     }
     // natural arch over the canyon
+    if (ARR) {
     const ai = t.cpToSample(25.5);
     const p = t.pts[ai];
     const g = archGeometry(t.halfW[ai] * 2 + 16, 24, 3.8, 7);
     addRock(g, 3, yawM(p.x, p.y, p.z, t.yawAt(ai)));
+    }
   }
 
   // --- Sietch Tabr: the hairpin mesa, hollowed out by the Fremen
-  {
+  if (ARR) {
     const c = new THREE.Vector3(178, 0, -232);
     const baseY = ground(c.x, c.z) - 2;
     const H = 34;
@@ -470,7 +476,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
   }
 
   // --- Wadi Rum jebels: on the horizon, inside the circuit and as outcrops by the road
-  {
+  if (ARR) {
     for (let k = 0; k < 24; k++) {
       const a = (k / 24) * Math.PI * 2 + rng() * 0.2;
       // the Shield Wall owns the north; keep the jebels to the other horizons
@@ -500,7 +506,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
   }
 
   // --- The False Wall: rock fins between the switchback legs, so nobody cuts up the dune
-  {
+  if (ARR) {
     const leg = (c0: number, c1: number) => {
       const a = t.cpToSample(c0), n = (t.cpToSample(c1) - a + t.N) % t.N;
       return Array.from({ length: n + 1 }, (_, j) => t.wrap(a + j));
@@ -525,7 +531,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
   }
 
   // --- Habbanya: rock massifs inside the mountain loop (no short cuts across the basin)
-  for (const [x, z, r0, h] of [[316, -218, 34, 62], [258, -258, 24, 44], [345, -255, 14, 30]] as const) {
+  if (ARR) for (const [x, z, r0, h] of [[316, -218, 34, 62], [258, -258, 24, 44], [345, -255, 14, 30]] as const) {
     let r = r0;
     while (r > 8 && t.nearest(x, z, r * 1.2 + 16).i >= 0) r -= 2;
     addRock(jebelGeometry(rng, r, h * (r / r0)), 2, yawM(x, ground(x, z) - 3, z, rng() * 6));
@@ -562,9 +568,9 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
       const p = t.pointAt(i, side * (t.halfW[i] + 0.8 + rng() * 1.5));
       add(p.x, p.z, 0.5 + rng() * 1.1, false); // rubble at the foot of the walls
     }
-    // the slalom: rows of boulders blocking alternate halves of the road through the Broken Land
-    {
-      const a = t.cpToSample(13.6), b = t.cpToSample(14.85), n = (b - a + t.N) % t.N;
+    // the slalom: rows of boulders blocking alternate halves of the road (the Broken Land, the Tower Graveyard)
+    if (MAP.track.slalom) {
+      const a = t.cpToSample(MAP.track.slalom[0]), b = t.cpToSample(MAP.track.slalom[1]), n = (b - a + t.N) % t.N;
       for (let j = 0, row = 0; j < n; j += 12, row++) {
         const i = t.wrap(a + j), hw = t.halfW[i], side = row % 2 ? 1 : -1;
         for (const f of [0.36, 0.78]) {
@@ -586,7 +592,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
   }
 
   // --- The Broken Land: the rusted ribs of a wrecked spice harvester across the route
-  {
+  if (ARR) {
     const a = t.cpToSample(12.4), b = t.cpToSample(13.55);
     const span = (b - a + t.N) % t.N;
     const parts: THREE.BufferGeometry[] = [];
@@ -658,7 +664,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
   }
 
   // --- Old Imperial testing station: brutalist ruins, a sand-choked dome, dead windtraps
-  {
+  if (ARR) {
     const pieces: THREE.BufferGeometry[] = [];
     const a = t.cpToSample(33.8), b = t.cpToSample(35.4);
     const span = (b - a + t.N) % t.N;
@@ -736,9 +742,9 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
     scene.add(shadowed(new THREE.Mesh(merged, rockMaterial(style))));
   }
 
-  // --- The Arrakeen gate: two brutalist pylons and a lintel set with spice lamps
+  // --- The Arrakeen gate: two brutalist pylons and a lintel set with spice lamps (the Shattered World has its own)
   const startLights: THREE.MeshStandardMaterial[] = [];
-  {
+  if (ARR) {
     const p = t.pts[0];
     const hw = t.halfW[0];
     const yaw = t.yawAt(0);
@@ -789,6 +795,7 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
   // --- Waymarkers: Fremen cairns on the outside of bends, beacon masts along the route
   {
     const stone = boulderGeometry(11, 1); // fist-sized stones: a few dozen triangles is plenty
+    if (ARR) {
     const stones: THREE.Matrix4[] = [];
     const cloth: THREE.Matrix4[] = [];
     const sticks: THREE.Matrix4[] = [];
@@ -837,12 +844,33 @@ export function buildDecor(scene: THREE.Scene, world: World): Decor {
       const parts = [0, 1, 2, 3].map((k) => instanceShow(sm, first + k)).concat(instanceShow(stm, j), instanceShow(cm, j));
       smashables.push({ c, show: (k) => parts.forEach((f) => f(k)), tint: ROCK_TINT });
     }
+    } else {
+      // shards of the fallen moon standing in the dust on the outside of the bends
+      const shards: THREE.Matrix4[] = [];
+      const cols: Collider[] = [];
+      for (let i = 0; i < t.N; i += 15) {
+        if (t.wall[i]) continue;
+        const b = t.bank[i];
+        const side = Math.abs(b) > 0.05 ? Math.sign(b) : (Math.floor(i / 15) % 2 ? 1 : -1);
+        const p = t.pointAt(i, side * (t.halfW[i] + 3.5 + rng() * 2));
+        const h = 1.4 + rng() * 1.6;
+        shards.push(new THREE.Matrix4().compose(new THREE.Vector3(p.x, ground(p.x, p.z) + h * 0.35, p.z),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler((rng() - 0.5) * 0.5, rng() * 6, (rng() - 0.5) * 0.5)), new THREE.Vector3(0.45 + rng() * 0.3, h, 0.4 + rng() * 0.3)));
+        const c = { x: p.x, z: p.z, r: 0.9 };
+        colliders.push(c);
+        cols.push(c);
+      }
+      const sm = new THREE.InstancedMesh(boulderGeometry(5, 1), rockMaterial(4), shards.length);
+      shards.forEach((m, k) => sm.setMatrixAt(k, m));
+      scene.add(shadowed(sm));
+      cols.forEach((c, k) => smashables.push({ c, show: instanceShow(sm, k), tint: new THREE.Color('#6a6c74') }));
+    }
 
     // beacon masts: thin poles with a slow amber blink, used by spice crews to mark the route
     const mastGeo = new THREE.CylinderGeometry(0.07, 0.12, 6, 6); mastGeo.translate(0, 3, 0);
     const masts: THREE.Matrix4[] = [];
     const mastCols: Collider[] = [];
-    const lampM = new THREE.MeshStandardMaterial({ color: '#000', emissive: '#ffae3a', emissiveIntensity: 3 });
+    const lampM = new THREE.MeshStandardMaterial({ color: '#000', emissive: ARR ? '#ffae3a' : '#7fd8ff', emissiveIntensity: 3 });
     flicker.push({ m: lampM, base: 3, ph: 0, blink: true });
     for (let i = 6; i < t.N; i += 37) {
       if (t.wall[i]) continue;
@@ -982,7 +1010,9 @@ function buildPathArrows(world: World) {
     i += curvature(i) > 0.12 ? 3 : 5; // every 6 m in the bends, 10 m on the straights
   }
 
-  const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color('#ff5a0a'), transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  // the Shattered World paints them in the cold light of its old road inlays
+  const SHARD = MAP.id === 'shattered';
+  const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(SHARD ? '#5fdcff' : '#ff5a0a'), transparent: true, opacity: SHARD ? 0.75 : 0.9, depthWrite: false, side: THREE.DoubleSide, fog: false });
   const time = { value: 0 };
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = time;
@@ -998,7 +1028,7 @@ function buildPathArrows(world: World) {
         float k = fract(vDist / 90.0 - uTime * 0.6);
         float pulse = smoothstep(0.0, 0.08, k) * (1.0 - smoothstep(0.08, 0.35, k));
         diffuseColor.a *= 0.7 + 0.3 * pulse;
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0, 0.72, 0.2), pulse * 0.8);`);
+        diffuseColor.rgb = mix(diffuseColor.rgb, ${SHARD ? 'vec3(0.85, 1.0, 1.0)' : 'vec3(1.0, 0.72, 0.2)'}, pulse * 0.8);`);
   };
   mat.customProgramCacheKey = () => 'path-arrows';
 

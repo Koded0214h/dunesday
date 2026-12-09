@@ -23,6 +23,10 @@ export class Particles {
 
   /** Fraction of emitted particles kept (graphics quality). */
   density = 1;
+  /** Dust (not glows): opacity and size multipliers, and how much of a big burst is kept. Phones turn these down. */
+  private dustAlpha = 1;
+  private dustSize = 1;
+  private burstKeep = 1;
   private forced = false;
   constructor(max = 4000) {
     this.max = max;
@@ -51,13 +55,14 @@ export class Particles {
       blending: THREE.CustomBlending,
       blendSrc: THREE.OneFactor,
       blendDst: THREE.OneMinusSrcAlphaFactor,
-      uniforms: { scale: { value: 600 } },
+      uniforms: { scale: { value: 600 }, uFade: { value: new THREE.Vector3(1.5, 9, 0.35) } },
       vertexShader: /* glsl */ `
         attribute float size;
         attribute vec4 color;
         attribute float glow;
         attribute float seed;
         uniform float scale;
+        uniform vec3 uFade; // near, far, and how much dust is left right at the lens
         varying vec4 vColor;
         varying float vGlow;
         varying float vSeed;
@@ -69,9 +74,10 @@ export class Particles {
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           gl_PointSize = size * scale / max(-mv.z, 0.1);
           gl_Position = projectionMatrix * mv;
-          vFade = smoothstep(1.5, 9.0, -mv.z); // don't let particles smother the camera
+          vFade = smoothstep(uFade.x, uFade.y, -mv.z); // don't let particles smother the camera
         }`,
       fragmentShader: /* glsl */ `
+        uniform vec3 uFade;
         varying vec4 vColor;
         varying float vGlow;
         varying float vFade;
@@ -90,7 +96,7 @@ export class Particles {
             // billowy puff: noisy edge, lit from above
             vec2 q = gl_PointCoord * 3.0 + vSeed * 17.0;
             float puff = n(q) * 0.6 + n(q * 2.3) * 0.4;
-            float a = smoothstep(0.5, 0.12, d + (puff - 0.5) * 0.35) * vColor.a * (0.35 + 0.65 * vFade);
+            float a = smoothstep(0.5, 0.12, d + (puff - 0.5) * 0.35) * vColor.a * (uFade.z + (1.0 - uFade.z) * vFade);
             float lit = 0.78 + 0.38 * (1.0 - gl_PointCoord.y);
             gl_FragColor = vec4(vColor.rgb * lit * a, a);
           }
@@ -98,6 +104,18 @@ export class Particles {
     });
     this.points = new THREE.Points(geo, mat);
     this.points.frustumCulled = false;
+  }
+
+  /**
+   * Phones: a small screen fills up with dust fast, and your own car's plume sits right between the
+   * camera and the car. Dust there thins out much sooner, is a little lighter and smaller, and big
+   * bursts are trimmed. Glows (sparks, spice, boosts) are untouched.
+   */
+  setPhoneDust(on: boolean) {
+    this.dustAlpha = on ? 0.62 : 1;
+    this.dustSize = on ? 0.8 : 1;
+    this.burstKeep = on ? 0.55 : 1;
+    ((this.points.material as THREE.ShaderMaterial).uniforms.uFade.value as THREE.Vector3).set(on ? 3.5 : 1.5, on ? 17 : 9, on ? 0.1 : 0.35);
   }
 
   setViewportHeight(h: number, fov: number) {
@@ -115,22 +133,25 @@ export class Particles {
     this.cursor = (this.cursor + 1) % this.max;
     this.pos[i * 3] = x; this.pos[i * 3 + 1] = y; this.pos[i * 3 + 2] = z;
     this.vel[i * 3] = vx; this.vel[i * 3 + 1] = vy; this.vel[i * 3 + 2] = vz;
-    this.col[i * 4] = color.r; this.col[i * 4 + 1] = color.g; this.col[i * 4 + 2] = color.b; this.col[i * 4 + 3] = alpha;
-    this.size[i] = size;
-    this.size0[i] = size;
+    const glow = opts.glow ?? Math.max(color.r, color.g, color.b) > 1.2;
+    this.col[i * 4] = color.r; this.col[i * 4 + 1] = color.g; this.col[i * 4 + 2] = color.b; this.col[i * 4 + 3] = glow ? alpha : alpha * this.dustAlpha;
+    const sz = glow ? size : size * this.dustSize;
+    this.size[i] = sz;
+    this.size0[i] = sz;
     this.life[i] = life;
     this.maxLife[i] = life;
     this.grow[i] = opts.grow ?? 1;
     this.drag[i] = opts.drag ?? 1.5;
     this.grav[i] = opts.gravity ?? 3;
-    this.glow[i] = opts.glow ?? Math.max(color.r, color.g, color.b) > 1.2 ? 1 : 0;
+    this.glow[i] = glow ? 1 : 0;
     (this.points.geometry.attributes.glow as THREE.BufferAttribute).needsUpdate = true;
   }
 
   /** Big plume of sand, e.g. a worm breach. */
   burst(p: THREE.Vector3, count: number, power: number, color: THREE.Color, size = 3) {
-    this.forced = true; // big moments (worm breaches) stay full on every quality tier
-    for (let k = 0; k < count; k++) {
+    this.forced = true; // big moments (worm breaches) stay full on every quality tier (trimmed on phones)
+    const n = Math.round(count * this.burstKeep);
+    for (let k = 0; k < n; k++) {
       const a = Math.random() * Math.PI * 2;
       const up = 0.4 + Math.random();
       const sp = power * (0.3 + Math.random() * 0.7);
@@ -259,6 +280,8 @@ export class TireTracks {
     this.time += dt;
     this.mat.uniforms.time.value = this.time;
   }
+
+  setTint(hex: string) { (this.mat.uniforms.tint.value as THREE.Color).set(hex); }
 
   clear() {
     this.birth.fill(-1e6);

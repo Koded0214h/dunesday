@@ -300,7 +300,7 @@ function onMessage(m: any) {
     case 'st': renderState(m); break;
     case 'hap': buzz(m.ms, 0.6); break;
     case 'toast': flash(String(m.text ?? '')); break;
-    case 'wait': flash('Race in progress — you\'ll join the next one'); break;
+    case 'wait': flash(m.full ? 'This screen is full (8 players)' : 'Race in progress — you\'ll join the next one'); break;
     case 'phase':
       if (m.phase === 'countdown') { tilt.center(); flash('Get ready…'); }
       if (m.phase === 'race') flash('GO!');
@@ -309,7 +309,24 @@ function onMessage(m: any) {
   }
 }
 
-function setTrack(t: { pts: number[][]; rocks: number[][] }) {
+/** The thumper button's name on this map (the Shattered World calls it a beacon). */
+let thumperLbl = 'THUMPER';
+/** Each map has its own words for the gauges and the creature. */
+function setWords(w?: { spice: string; water: string; honour: string; thumper: string; lamp: string; riding: string }) {
+  if (!w) return;
+  const lab = (bar: string, text: string) => { const s = document.querySelector(`.bar.${bar}`)?.parentElement?.querySelector('span'); if (s) s.textContent = text; };
+  lab('spice', w.spice);
+  lab('water', w.water);
+  lab('honour', w.honour);
+  $('lamp').textContent = w.lamp;
+  const rb = $('ridebar').querySelector('span');
+  if (rb) rb.textContent = w.riding;
+  thumperLbl = w.thumper;
+  $('thump').querySelector('b')!.textContent = w.thumper;
+}
+
+function setTrack(t: { pts: number[][]; rocks: number[][]; words?: Parameters<typeof setWords>[0] }) {
+  setWords(t.words);
   track = t;
   let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
   for (const [x, z] of t.pts) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z); }
@@ -509,7 +526,7 @@ function renderPowers(m: any) {
   cl.classList.toggle('hook', wasRing);
   const hookLbl = wasRing ? 'RIDE' : null;
   if (hookLbl) { $('atkN').textContent = hookLbl; $('defN').textContent = hookLbl; }
-  th.querySelector('b')!.textContent = hookLbl ?? 'THUMPER';
+  th.querySelector('b')!.textContent = hookLbl ?? thumperLbl;
 
   // lobby: choose your driver
   const lobby = m.phase === 'lobby' || m.phase === 'results';

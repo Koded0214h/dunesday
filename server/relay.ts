@@ -21,7 +21,9 @@ import type { Duplex } from 'node:stream';
  *   {t:'members', leader, list:[{id, kind, parent, name}]}
  *   {t:'m', from, m}                       relayed payload
  *   {t:'error', msg}
+ *   {t:'pong', c, s}                       answer to a ping: c echoed, s = server clock (ms)
  * Client → server:  {to, m}   to = member id | 'displays' | 'room' | 'parent'
+ *                   {ping: c}             clock sync (every screen in a room races on the server's clock)
  */
 
 type Kind = 'display' | 'pad';
@@ -29,7 +31,7 @@ interface Member { id: number; ws: WebSocket | null; kind: Kind; parent: number 
 interface Room { code: string; members: Map<number, Member>; leader: number | null; tokens: Map<string, number> }
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-const GRACE_MS = 8000;
+const GRACE_MS = 20000; // a screen reloading (into another map, say) keeps its seat and its phones
 
 export function relayPlugin(): Plugin {
   const rooms = new Map<string, Room>();
@@ -140,8 +142,9 @@ export function relayPlugin(): Plugin {
     broadcastRoster(r);
 
     ws.on('message', (data) => {
-      let env: { to?: number | string; m?: unknown };
+      let env: { to?: number | string; m?: unknown; ping?: unknown };
       try { env = JSON.parse(data.toString()); } catch { return; }
+      if (typeof env.ping === 'number') { send(self, { t: 'pong', c: env.ping, s: Date.now() }); return; }
       if (env.m === undefined) return;
       const out = JSON.stringify({ t: 'm', from: self.id, m: env.m });
       const to = env.to ?? (self.kind === 'pad' ? 'parent' : 'displays');

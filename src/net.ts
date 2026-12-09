@@ -23,6 +23,9 @@ export class Session {
   private h: { [K in keyof Events]?: Events[K][] } = {};
   private closedByUs = false;
   private retry = 0;
+  /** Clock sync samples against the relay server: [round trip, offset] (offset = server ms - performance.now()). */
+  private clock: [number, number][] = [];
+  private pingTimer = 0;
 
   constructor(readonly kind: Kind, private opts: { room?: string; display?: number; name?: string; storageKey?: string } = {}) {
     const saved = this.storageKey ? sessionStorage.getItem(this.storageKey) : null;
@@ -39,6 +42,29 @@ export class Session {
 
   on<K extends keyof Events>(k: K, fn: Events[K]) { (this.h[k] ??= []).push(fn as never); return this; }
   private emit<K extends keyof Events>(k: K, ...a: Parameters<Events[K]>) { for (const f of this.h[k] ?? []) (f as (...x: unknown[]) => void)(...a); }
+
+  /**
+   * The server's clock in ms, shared by every screen in the room (null until measured).
+   * Races start and are timed on it, so every screen shows the same race time and finish order.
+   */
+  now(): number | null {
+    if (!this.clock.length) return null;
+    let best = this.clock[0];
+    for (const c of this.clock) if (c[0] < best[0]) best = c; // the quickest round trip is the most exact
+    return performance.now() + best[1];
+  }
+
+  private startPings(ws: WebSocket) {
+    clearTimeout(this.pingTimer);
+    let n = 0;
+    const ping = () => {
+      if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({ ping: performance.now() }));
+      // a quick burst to sync, then a slow refresh
+      this.pingTimer = window.setTimeout(ping, ++n < 8 ? 200 : 5000);
+    };
+    ping();
+  }
 
   /** Trying to join a specific session but not in it yet. */
   get joining() { return !this.open && !!this.opts.room; }
@@ -88,7 +114,15 @@ export class Session {
           if (this.storageKey) sessionStorage.setItem(this.storageKey, JSON.stringify({ room: msg.room, id: msg.id }));
           this.emit('status', 'open');
           this.emit('welcome', msg.id, msg.room);
+          if (this.kind === 'display') this.startPings(ws); // pads only relay input
           break;
+        case 'pong': {
+          const t = performance.now(), rtt = t - msg.c;
+          if (!(rtt >= 0 && rtt < 2000) || typeof msg.s !== 'number') break;
+          this.clock.push([rtt, msg.s - (msg.c + rtt / 2)]);
+          if (this.clock.length > 10) this.clock.shift();
+          break;
+        }
         case 'members':
           this.members = msg.list;
           this.leader = msg.leader;

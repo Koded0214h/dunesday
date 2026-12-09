@@ -54,6 +54,9 @@ export function abilityIcon(hero: Hero) {
 export interface Hit { dmg: number; knock: number; stun: number; slow?: number; blind?: number; dir: THREE.Vector3; name: string }
 export type HitResult = 'hit' | 'blocked' | 'reflected';
 
+/** A car a full lap (or more) ahead of the attacker can't be touched by its powers: no picking on the leaders from a lap down. */
+export const lappedBy = (target: Car, by: Car) => target !== by && target.progress - by.progress >= 1;
+
 export interface AbilityHost {
   scene: THREE.Scene;
   world: World;
@@ -387,14 +390,14 @@ export class Abilities {
       if (p.kind === 'missile' && Math.random() < 0.5) this.h.fx.emit(p.pos.x, p.pos.y, p.pos.z, 0, 0.6, 0, SMOKE, 0.35, 0.8, 0.9, { grow: 2.4, gravity: -0.3 });
       // hits are decided by the screen that owns the car being hit
       for (const c of this.h.cars()) {
-        if (!c.local || c === p.owner || c.koT > 0) continue;
+        if (!c.local || c === p.owner || c.koT > 0 || lappedBy(c, p.owner)) continue; // flies straight through a car a lap up
         const dx = c.pos.x - p.pos.x, dy = c.pos.y + 1 - p.pos.y, dz = c.pos.z - p.pos.z;
         const hr = c === p.target ? 4.2 : 3.4; // a locked shot is a little more forgiving on its own target
         if (dx * dx + dy * dy + dz * dz > hr * hr) continue;
         const hit: Hit = { ...p.hit, dir: new THREE.Vector3(p.vel.x, 0, p.vel.z).normalize() };
         const r = this.h.hit(c, p.owner, hit, true);
         let next: Car | null = null;
-        if (r === 'hit' && p.bounces > 0) next = this.pickNear(c, REACH.ricochet, 1, [p.owner, c])[0] ?? null;
+        if (r === 'hit' && p.bounces > 0) next = this.pickNear(c, REACH.ricochet, 1, [p.owner, c], p.owner)[0] ?? null;
         this.h.send({ t: 'abfx', p: p.id, r, nt: next?.id ?? null });
         this.resolve(p, r, next);
         break;
@@ -688,7 +691,7 @@ export class Abilities {
     const ds = t.length / t.N;
     const f = car.forward;
     return this.h.cars()
-      .filter((c) => c !== car && this.alive(c))
+      .filter((c) => c !== car && this.alive(c) && !lappedBy(c, car))
       .map((c) => {
         const dx = c.pos.x - car.pos.x, dz = c.pos.z - car.pos.z, d = Math.hypot(dx, dz);
         const along = ((c.idx - car.idx + t.N) % t.N) * ds;
@@ -700,10 +703,10 @@ export class Abilities {
       .slice(0, n).map(({ c }) => c);
   }
 
-  /** Nearest cars in any direction. */
-  pickNear(car: Car, range: number, n: number, exclude: Car[] = [car]) {
+  /** Nearest cars in any direction (that `by`, the attacker, is allowed to hit). */
+  pickNear(car: Car, range: number, n: number, exclude: Car[] = [car], by = car) {
     return this.h.cars()
-      .filter((c) => !exclude.includes(c) && c !== car && this.alive(c) && c.pos.distanceTo(car.pos) < range)
+      .filter((c) => !exclude.includes(c) && c !== car && this.alive(c) && !lappedBy(c, by) && c.pos.distanceTo(car.pos) < range)
       .sort((a, b) => a.pos.distanceTo(car.pos) - b.pos.distanceTo(car.pos))
       .slice(0, n);
   }

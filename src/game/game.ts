@@ -2,14 +2,15 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { World, SECTIONS, CHASM, type Collider, mulberry32 } from './world';
 import { Car, MAX_SPICE, MAX_WATER, SPICE_REGEN, SPICE_REGEN_DELAY, MAX_ARMOR, KO_TIME, SHIELD_TIME, RIDE_TIME, emptyInput, type CarInput } from './car';
-import { Abilities, ABILITIES, abilityIcon, START_CHARGE, type AbMode, type AbilityEvent, type Hit, type HitResult } from './abilities';
+import { Abilities, ABILITIES, abilityIcon, START_CHARGE, lappedBy, type AbMode, type AbilityEvent, type Hit, type HitResult } from './abilities';
 import { RideWorms, waterCacheMesh } from './ride';
 import { Wrecker, type WormHead } from './wreck';
 import type { Smashable } from './props';
 import { chunkStatic } from './chunk';
 import { enterFullscreen } from '../pwa';
 import { MakerTrials, HONOUR_MAX, CALL_TIME, RING_TIME, GREEN_TIME, GREEN_DIST, AUTO_RIDE } from './trial';
-import { Worm, type WormEvent } from './worm';
+import { Worm, type WormEvent, type Hunter } from './worm';
+import { Leviathan, RideLeviathans, BeaconTrials } from './leviathan';
 import { Particles, TireTracks } from './fx';
 import { Hud, type Standing, type Viewport, type LobbyPlayer } from './hud';
 import { InputManager, type Action, type InputSource } from './input';
@@ -23,6 +24,10 @@ import { HEROES, buildStanding, capeTime, type HeroFigure } from './heroes';
 import { flameTime } from './cars';
 import { spiceGeometry } from './models';
 import { buildDune, type DuneWorld } from './dune';
+import { buildShattered } from './shattered';
+import { Portals } from './portals';
+import { Moonfall, STRIKE_R } from './moonfall';
+import { MAP, MAPS, MAP_ORDER, saveMap, type MapId } from './maps';
 import type { Session } from '../net';
 
 export type Phase = 'lobby' | 'countdown' | 'race' | 'results';
@@ -31,11 +36,14 @@ export const LAPS = 3;
 const STEP = 1 / 60;
 const SECTORS = 10;
 const MIN_FIELD = 8; // AI fill the grid up to this many cars
-const MAX_LOCAL = 4;
+/** Players on one screen (split screen, one phone controller each). */
+export const MAX_LOCAL = 8;
 const FINISH_GRACE = 30; // seconds the race waits for others after the first human finishes
 
 export interface RaceSpecCar { id: string; owner: number; slot: number; name: string; ai: boolean; hero: number }
-export interface RaceSpec { laps: number; cars: RaceSpecCar[]; seed: number }
+/** goAt: when the lights go out, on the session's shared (server) clock, so every screen starts and times the race together. */
+export interface RaceSpec { laps: number; cars: RaceSpecCar[]; seed: number; goAt?: number; map?: MapId }
+const PLACE_POINTS = [1000, 800, 650, 500, 400, 300, 200, 100];
 interface RosterEntry { slot: number; name: string; device: string; hero: number }
 
 interface Shot { kind: 'chase' | 'side' | 'trackside' | 'drone'; car: Car; t: number; anchor: THREE.Vector3; side: number }
@@ -66,9 +74,10 @@ export interface LocalPlayer {
   edgeWarned: boolean;
 }
 
-const SAND = new THREE.Color('#d9a467');
-const SAND_PALE = new THREE.Color('#ecc996');
-const SAND_DARK = new THREE.Color('#b07a45');
+// dust in the map's colours (the deep desert's sand, the dead world's rust)
+const SAND = new THREE.Color(MAP.dust.sand);
+const SAND_PALE = new THREE.Color(MAP.dust.pale);
+const SAND_DARK = new THREE.Color(MAP.dust.dark);
 const SPICE_GLOW = new THREE.Color(2.6, 1.1, 0.25); // HDR so it blooms
 const BOOST_GLOW = new THREE.Color(3.0, 1.4, 0.4);
 const WATER_GLOW = new THREE.Color(0.4, 1.4, 2.6);
@@ -81,7 +90,7 @@ const HOLD: CarInput = { steer: 0, throttle: 0, brake: 1, drift: false, boost: f
 const KO_FLASH = new THREE.Color('#ffb347');
 const SHIELD_GLOW = new THREE.Color(0.5, 2.2, 3.2);
 /** Fremen water caches (control-point positions): scarce, so plan your line through them. */
-const WATER_AT = [6.9, 21.0, 31.0];
+const WATER_AT = MAP.track.water;
 const WATER_REFILL = 35;
 type KoCause = 'ram' | 'worm' | 'fall';
 
@@ -101,9 +110,10 @@ export class Game {
   private fpsSettle = 3; // seconds to ignore after load / changes (shader compiles stutter)
   private slowWindows = 0;
   readonly world: World;
-  readonly worm: Worm;
-  /** A colossal worm on the horizon: local scenery only, never hits anyone. */
-  private colossus: Worm;
+  /** What hunts on the open ground: the sandworm on Arrakis, the leviathan on the Shattered World. */
+  readonly worm: Hunter;
+  /** A colossal one on the horizon: local scenery only, never hits anyone. */
+  private colossus: Hunter;
   readonly fx = new Particles(9000);
   readonly tracks = new TireTracks(9000, 40);
   cars: Car[] = [];
@@ -112,7 +122,7 @@ export class Game {
   private spice!: { mesh: THREE.InstancedMesh; items: { pos: THREE.Vector3; respawn: number; spin: number }[] };
   /** The Water of Life: two per lap, hidden in the spice. Drink it and you ride a sandworm. */
   private waterCaches: { mesh: THREE.Object3D; pos: THREE.Vector3; respawn: number }[] = [];
-  private trials!: MakerTrials;
+  private trials!: MakerTrials | BeaconTrials;
   private trialState = new Map<Car, { t: number; judged: boolean; result?: 'ok'; go: boolean; held: '' | 'rock' | 'ko'; auto?: boolean; resultT: number }>();
   private gauntlet = new Map<Car, { sec: number; clean: boolean }>();
   private chasmScore = new Map<Car, number>(); // last lap the chasm was cleared
@@ -136,8 +146,17 @@ export class Game {
   private flash = 0;
   private colossusT = 25;
   private dune!: DuneWorld;
+  /** Sorcerers' portals in awkward spots: go through one for a jump ahead and a boost (Shattered World only). */
+  private portals: Portals | null = null;
+  /** Pieces of the moon coming down on the road (Shattered World only). */
+  private moonfall: Moonfall | null = null;
+  private meteorZone: Uint8Array | null = null;
+  private meteorT = 4;
+  private strayT = 12;
+  /** Gravity (fraction of normal) along the track, sample by sample. */
+  private gravBySample: Float32Array | null = null;
   private abilities!: Abilities;
-  private rides!: RideWorms;
+  private rides!: RideWorms | RideLeviathans;
   private wrecker!: Wrecker;
   private readonly heads: WormHead[] = [];
   private rideMusic: (() => void) | null = null;
@@ -155,8 +174,14 @@ export class Game {
   private wormHunger = 30;
   private lastCount = -1;
   private acc = 0;
-  private firstHumanFinish = -1;
   private lastSend = 0;
+  /** GO on the shared clock (null: this screen times the race on its own). */
+  private goAt: number | null = null;
+  /** The official result, frozen when the host ends the race: the race clock then, who had finished (and when), how far everyone else got. */
+  private endT = 0;
+  private endFin = new Map<Car, number>();
+  private endProg = new Map<Car, number>();
+  private liveResT = 0;
   private lastRear = new Map<Car, [THREE.Vector3, THREE.Vector3]>();
   private wasAir = new Map<Car, number>();
   private startProgress = new Map<Car, number>();
@@ -176,7 +201,7 @@ export class Game {
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFShadowMap;
     r.toneMapping = THREE.ACESFilmicToneMapping;
-    r.toneMappingExposure = 1.0;
+    r.toneMappingExposure = MAP.sky.exposure;
     r.autoClear = false;
     this.renderer = r;
 
@@ -191,22 +216,38 @@ export class Game {
     this.scene.add(this.tracks.mesh, this.fx.points);
     this.buildPickups();
 
-    this.worm = new Worm(this.world, this.fx);
-    this.colossus = new Worm(this.world, this.fx, true);
+    const LEV = MAP.creature === 'leviathan';
+    this.worm = LEV ? new Leviathan(this.world, this.fx) : new Worm(this.world, this.fx);
+    this.colossus = LEV ? new Leviathan(this.world, this.fx, true) : new Worm(this.world, this.fx, true);
     this.colossus.authority = false; // pure scenery, never broadcast
     this.scene.add(this.worm.model.root, this.worm.mound, this.colossus.model.root);
     this.worm.onHit = (c) => this.wormHit(c);
     this.worm.onBreach = (p) => this.wormBreach(p, false);
     this.colossus.onBreach = (p) => this.wormBreach(p, true);
     const smash: Smashable[] = [...this.decor.smashables];
-    this.dune = buildDune(this.scene, this.world, this.fx, this.colossus, this.colliders, smash);
-    this.rides = new RideWorms(this.scene, this.world, this.fx);
+    this.dune = MAP.id === 'shattered'
+      ? buildShattered(this.scene, this.world, this.fx, this.colliders, smash, this.decor.startLights)
+      : buildDune(this.scene, this.world, this.fx, this.colossus, this.colliders, smash);
+    if (MAP.hazards?.portals.length) this.portals = new Portals(this.scene, this.world, this.fx, this.colliders, smash);
+    this.buildGravity();
+    if (MAP.hazards?.meteors.length || MAP.hazards?.meteorStray) {
+      this.moonfall = new Moonfall(this.scene, this.world, this.fx);
+      this.moonfall.onImpact = (p) => this.meteorImpact(p);
+      const t = this.world.track;
+      this.meteorZone = new Uint8Array(t.N);
+      for (const z of MAP.hazards.meteors) {
+        const a = t.cpToSample(z.a), n = (t.cpToSample(z.b) - a + t.N) % t.N;
+        for (let j = 0; j <= n; j++) this.meteorZone[t.wrap(a + j)] = 1;
+      }
+    }
+    this.tracks.setTint(MAP.tyreTint);
+    this.rides = LEV ? new RideLeviathans(this.scene, this.world, this.fx) : new RideWorms(this.scene, this.world, this.fx);
     this.wrecker = new Wrecker(this.scene, this.world, this.fx);
     for (const m of smash) this.wrecker.add(m.c, m.show, m.tint);
     this.wrecker.adopt(this.colliders);
     this.wrecker.onSmash = (b, h) => this.onSmash(b.c.x, b.c.z, b.size, this.rideHeadCar[h]);
-    this.trials = new MakerTrials(this.scene, this.world, this.fx);
-    this.trials.onThump = (car) => { if (this.lpOf(car)) { this.sfx.thump(); this.haptic(car, 25, 0.25); } };
+    this.trials = LEV ? new BeaconTrials(this.scene, this.world, this.fx) : new MakerTrials(this.scene, this.world, this.fx);
+    this.trials.onThump = (car) => { if (this.lpOf(car)) { if (LEV) this.sfx.beacon(); else this.sfx.thump(); this.haptic(car, 25, 0.25); } };
     this.abilities = new Abilities({
       scene: this.scene, world: this.world, fx: this.fx,
       cars: () => this.cars,
@@ -232,6 +273,9 @@ export class Game {
     this.hud.againButton.addEventListener('click', () => { this.unlockAudio(); this.action('start', { type: 'local' }); });
     this.hud.changeButton.addEventListener('click', () => { this.unlockAudio(); this.openSelect(); });
     this.hud.driverButton.addEventListener('click', () => { this.unlockAudio(); this.openSelect(); });
+    this.hud.onMapButton(() => { this.unlockAudio(); this.openMapPicker(); });
+    this.hud.setMap(MAP.name, true);
+    if (MAP.words.brand) this.hud.setBrand(MAP.words.brand[0], MAP.words.brand[1]);
     this.hud.onPick = (i) => { this.unlockAudio(); this.select(i); };
     this.hud.onConfirm = () => { this.unlockAudio(); this.closeSelect(true); };
     this.hud.onBack = () => this.closeSelect(false);
@@ -317,6 +361,7 @@ export class Game {
     this.ratio = this.ratioRange(tier)[0];
     this.env.setShadows(spec.shadow, spec.shadowExt, spec.shadowRadius);
     this.fx.density = spec.particles;
+    this.fx.setPhoneDust(this.isTouch);
     if (this.wrecker) this.wrecker.density = spec.particles;
     const want = spec.post;
     const have = this.post?.opts;
@@ -445,12 +490,11 @@ export class Game {
       root.add(f.root);
       return f;
     });
-    // an ornithopter parked behind the pedestal
+    // an ornithopter parked behind the pedestal (Arrakis)
     const ca = Math.atan2(this.env.sunDir.z, this.env.sunDir.x) + 0.55;
-    const th = this.dune.showroomThopter.root;
-    th.position.set(spot.x - Math.cos(ca) * 15 + Math.sin(ca) * 11, spot.y - 0.2, spot.z - Math.sin(ca) * 15 - Math.cos(ca) * 11);
-    th.rotation.y = -ca + 2.4;
-    th.scale.setScalar(1.15);
+    const th = this.dune.showroomThopter?.root;
+    if (th) th.position.set(spot.x - Math.cos(ca) * 15 + Math.sin(ca) * 11, spot.y - 0.2, spot.z - Math.sin(ca) * 15 - Math.cos(ca) * 11);
+    if (th) { th.rotation.y = -ca + 2.4; th.scale.setScalar(1.15); }
     return { root, spot, figures, light, pedestal, top: 0.9 };
   }
 
@@ -684,8 +728,44 @@ export class Game {
 
   announceRoster() {
     this.rosters.set(this.myId, this.myRoster());
-    this.netSend({ t: 'roster', players: this.myRoster() });
+    this.netSend({ t: 'roster', players: this.myRoster(), map: MAP.id });
+    this.hud.setMap(MAP.name, this.isLeader);
     this.onLobbyChange();
+  }
+
+  // -------------------------------------------------------------------------
+  // Maps: the host picks; every screen in the session follows (each map builds once, so a move reloads)
+  // -------------------------------------------------------------------------
+
+  /** The host's map, as last heard from the host. */
+  private leaderMap: MapId | null = null;
+  private travelling = false;
+
+  private openMapPicker() {
+    const maps = MAP_ORDER.map((id) => ({ id, name: MAPS[id].name, tag: MAPS[id].tag }));
+    this.hud.pickMap(maps, MAP.id, this.isLeader, (id) => {
+      if (!this.isLeader) return;
+      this.netSend({ t: 'map', id });
+      this.travel(id as MapId);
+    });
+  }
+
+  /** Save the choice and reload into it (the session keeps this screen's seat across the reload). */
+  private travel(id: MapId) {
+    if (this.travelling || !(id in MAPS) || id === MAP.id) return;
+    this.travelling = true;
+    saveMap(id);
+    this.hud.travel(MAPS[id].name);
+    const u = new URL(location.href);
+    u.searchParams.delete('map');
+    setTimeout(() => location.replace(u.toString()), 250);
+  }
+
+  /** Followers: move to the host's map when it differs (only between races). */
+  private followLeaderMap() {
+    if (this.isLeader || !this.leaderMap || this.leaderMap === MAP.id || this.travelling) return;
+    if (this.phase !== 'lobby' && this.phase !== 'results') return;
+    this.travel(this.leaderMap);
   }
 
   /** Everyone in the session who will race (for the lobby list and the grid). */
@@ -724,7 +804,11 @@ export class Game {
     switch (m?.t) {
       case 'roster':
         this.rosters.set(from, m.players);
+        if (from === this.session?.leader && typeof m.map === 'string' && m.map in MAPS) this.leaderMap = m.map;
         this.onLobbyChange();
+        break;
+      case 'map':
+        if (from === this.session?.leader && typeof m.id === 'string' && m.id in MAPS) this.leaderMap = m.id;
         break;
       case 'start':
         if (from === this.session?.leader) this.applyStart(m.spec);
@@ -736,6 +820,14 @@ export class Game {
           if (car && !car.local) car.net = s;
         }
         break;
+      case 'meteor':
+        if (!this.isLeader) this.addMeteor(m.x as number, m.z as number, m.d as number);
+        break;
+      case 'portal': {
+        const car = this.carById.get(m.id as string);
+        if (car && !car.local) this.portalFx(car, m.k as number);
+        break;
+      }
       case 'worm':
         if (!this.isLeader) this.worm.apply(m.ev as WormEvent, (id) => this.carById.get(id));
         if (m.ev.e === 'hunt') {
@@ -768,7 +860,7 @@ export class Game {
         break;
       }
       case 'end':
-        if (from === this.session?.leader) this.applyEnd();
+        if (from === this.session?.leader) this.applyEnd(m);
         break;
       case 'req-start':
         if (this.isLeader) this.startRace();
@@ -884,6 +976,9 @@ export class Game {
     for (const w of this.waterCaches) { w.respawn = 0; w.mesh.visible = true; }
     for (const c of this.cars) { c.honour = 0; c.lastAir = 0; }
     this.trials.clear();
+    this.moonfall?.clear();
+    this.meteorT = 4;
+    this.strayT = 10 + Math.random() * 6;
     this.trialState.clear();
     this.gauntlet.clear();
     this.chasmScore.clear();
@@ -943,11 +1038,21 @@ export class Game {
   startRace() {
     if (!this.isLeader || this.session?.joining) return;
     const spec = this.composeSpec();
+    spec.map = MAP.id;
+    const now = this.sharedNow();
+    if (now !== null) spec.goAt = now + 3600; // the countdown's 3.6 s, on every screen at once
     this.netSend({ t: 'start', spec });
     this.applyStart(spec);
   }
 
   private applyStart(spec: RaceSpec) {
+    // a host on another map: this screen sits the race out and moves there for the next one
+    if (spec.map && spec.map !== MAP.id && !this.isLeader) {
+      this.leaderMap = spec.map;
+      this.hud.toast(`The host is racing on ${MAPS[spec.map]?.name ?? spec.map}: travelling there`, 'info');
+      this.travel(spec.map);
+      return;
+    }
     if (this.selecting) this.closeSelect(true); // the host started: race with whoever is highlighted
     this.phase = 'lobby'; // allow re-layout
     this.refreshLocalPlayers();
@@ -959,12 +1064,15 @@ export class Game {
     this.hud.hideResults();
     this.hud.showHud(true);
     this.raceTime = 0;
-    this.countT = 4.2;
+    const now = spec.goAt !== undefined ? this.sharedNow() : null;
+    this.goAt = now !== null ? spec.goAt! : null;
+    this.countT = now !== null ? Math.min(4.2, (this.goAt! - now) / 1000 + 0.6) : 4.2;
+    this.endFin.clear();
+    this.endProg.clear();
     for (const l of this.decor.startLights) l.emissiveIntensity = 0;
     for (const lp of this.locals) lp.lastSection = -2;
     this.wormHunger = 22 + Math.random() * 10;
     this.lastCount = -1;
-    this.firstHumanFinish = -1;
     this.resultsShown = false;
     this.resultsFinal = false;
     this.paused = false;
@@ -1003,45 +1111,93 @@ export class Game {
   private resultsShown = false;
   resultsFinal = false;
 
-  /** Cars in finishing order (unfinished ones by projected time). */
-  private finalOrder() { return this.rankRows(true).map((r) => r.c); }
+  /** Cars in finishing order. */
+  private finalOrder() { return this.rankRows().map((r) => r.c); }
 
-  private rankRows(final: boolean) {
-    const est = (c: Car) => {
-      if (c.finished) return c.finishTime;
-      const start = this.startProgress.get(c) ?? 0;
-      const done = c.progress - start;
-      const total = LAPS + 1 - start;
-      if (done <= 0.05 || this.raceTime <= 0) return null;
-      return (this.raceTime / done) * total;
-    };
-    const rows = this.cars.map((c) => ({ c, t: est(c) }));
+  /**
+   * The one ranking everything uses (board, position readout, phones, results): finished cars by
+   * finish time, then everyone else by how far round they are. After the flag it reads the frozen
+   * official result instead of the live cars, so it can't drift while people cruise around.
+   */
+  private rankRows() {
+    const ended = this.resultsFinal;
+    const clock = ended ? this.endT : this.raceTime;
+    // one start line for the projection, so a car further round always projects a quicker time
+    const s0 = Math.min(...this.cars.map((c) => this.startProgress.get(c) ?? 0));
+    const rows = this.cars.map((c, i) => {
+      const f = ended ? this.endFin.get(c) ?? null : c.finished ? c.finishTime : null;
+      const p = ended ? this.endProg.get(c) ?? c.progress : c.progress;
+      // unfinished: projected time at the pace so far
+      const done = p - s0;
+      const t = f !== null ? f : done > 0.05 && clock > 0 ? (clock / done) * (LAPS + 1 - s0) : null;
+      return { c, i, f, p, t };
+    });
     rows.sort((a, b) => {
-      if (a.c.finished !== b.c.finished) return a.c.finished ? -1 : 1;
-      if (a.c.finished) return a.c.finishTime - b.c.finishTime;
-      if (final) return (a.t ?? 1e9) - (b.t ?? 1e9);
-      return b.c.progress - a.c.progress;
+      if ((a.f === null) !== (b.f === null)) return a.f !== null ? -1 : 1;
+      if (a.f !== null && b.f !== null) return a.f - b.f || a.i - b.i;
+      return b.p - a.p || a.i - b.i;
     });
     return rows;
   }
 
   private standings(final: boolean): Standing[] {
-    const rows = this.rankRows(final);
     const mine = new Set(this.locals.map((l) => l.car));
-    return rows.map(({ c, t }) => ({
+    return this.rankRows().map(({ c, f, t }, k) => ({
       name: c.style.name, color: c.hero.ui.b,
-      time: c.finished ? c.finishTime : final ? t : null,
-      estimate: !c.finished && final && t !== null,
-      mine: mine.has(c), score: mine.has(c) ? c.score : null,
-      racing: !c.finished && !final,
+      time: f ?? (final ? t : null),
+      estimate: f === null && final && t !== null,
+      mine: mine.has(c), score: mine.has(c) ? c.score + (final ? PLACE_POINTS[k] ?? 0 : 0) : null,
+      racing: f === null && !final,
+      lap: `LAP ${Math.max(1, Math.min(LAPS, c.lap))}/${LAPS}`,
     }));
   }
 
-  private showResults(final: boolean) {
+  private showResults(final: boolean, refresh = false) {
     this.resultsShown = true;
+    if (refresh) { this.hud.showResults(this.standings(final), final, undefined, true); return; }
     this.hud.showTouch(false);
     this.hud.showResults(this.standings(final), final, this.hud.portrait(this.locals[0]?.hero ?? -1));
     this.hud.setLobby(this.lobbyPlayers(), this.isLeader, !!this.session?.open);
+  }
+
+  /** Keep the results list current: live while others are still racing, and as late finishes come in after the flag. */
+  private refreshResults(dt: number) {
+    if (!this.resultsShown || (this.liveResT -= dt) > 0) return;
+    this.liveResT = 0.25;
+    if (this.phase === 'race' && !this.resultsFinal) { this.showResults(false, true); return; }
+    if (this.phase !== 'results' || !this.resultsFinal) return;
+    // a finish from before the flag whose news arrived after it still counts (every screen applies the same rule)
+    let changed = false;
+    for (const c of this.cars) {
+      if (c.finished && c.finishTime <= this.endT + 0.05 && !this.endFin.has(c)) { this.endFin.set(c, c.finishTime); changed = true; }
+    }
+    if (changed) this.showResults(true, true);
+  }
+
+  /** The session's shared clock (ms), when racing other screens and it's been measured. */
+  private sharedNow() { return this.multiDisplay ? this.session?.now() ?? null : null; }
+
+  /** In a session race, the race clock is the shared one: same timer, same finish times on every screen. */
+  private syncRaceClock() {
+    if (this.phase !== 'race' || this.goAt === null) return;
+    const now = this.session?.now();
+    if (now != null) this.raceTime = Math.max(0, (now - this.goAt) / 1000);
+  }
+
+  /** Another screen's car: how far round it is, from its owner's lap count and where it is now. */
+  private netProgress(car: Car) {
+    if (!car.net) return;
+    const t = this.world.track;
+    let p = car.lap + car.idx / t.N;
+    // the owner's last word is up to a few frames old: nudge it to where the car is drawn, so close battles read right
+    const n = t.nearest(car.pos.x, car.pos.z, 45);
+    if (n.i >= 0) {
+      let d = n.i - car.idx;
+      if (d < -t.N / 2) d += t.N;
+      else if (d > t.N / 2) d -= t.N;
+      if (Math.abs(d) < t.N / 20) p += d / t.N;
+    }
+    car.progress = p;
   }
 
   /** Leader: is the race over? */
@@ -1050,22 +1206,43 @@ export class Game {
     const humans = this.cars.filter((c) => c.human && !this.isStale(c));
     const allHumansDone = humans.length > 0 && humans.every((c) => c.finished);
     const allDone = this.cars.every((c) => c.finished || this.isStale(c));
-    const grace = this.firstHumanFinish >= 0 && this.raceTime - this.firstHumanFinish > FINISH_GRACE;
-    if (allDone || (allHumansDone && this.cars.filter((c) => !c.human).every((c) => c.finished || c.progress > LAPS + 0.6)) || grace || (allHumansDone && this.raceTime - this.firstHumanFinish > 8)) {
-      this.netSend({ t: 'end' });
+    // the first human over the line on any screen starts the wait for the rest
+    const first = Math.min(...humans.filter((c) => c.finished).map((c) => c.finishTime));
+    const grace = this.raceTime - first > FINISH_GRACE;
+    if (allDone || (allHumansDone && this.cars.filter((c) => !c.human).every((c) => c.finished || c.progress > LAPS + 0.6)) || grace || (allHumansDone && this.raceTime - first > 8)) {
       this.applyEnd();
     }
   }
 
-  private applyEnd() {
+  /**
+   * The flag. The host freezes the official result and sends it with the end, so every screen shows
+   * the same standings: finish times are on the shared clock, and unfinished cars are placed by how
+   * far round the host saw them.
+   */
+  private applyEnd(m?: { endT?: unknown; cars?: unknown }) {
     if (this.phase === 'results' && this.resultsFinal) return;
-    // award finishing points to my players using final standings
-    const order = this.finalOrder();
-    for (const lp of this.locals) {
-      if (!lp.car) continue;
-      lp.car.score += [1000, 800, 650, 500, 400, 300, 200, 100][order.indexOf(lp.car)] ?? 0;
+    // rounded the way they travel, so the host shows exactly what everyone else gets
+    const ms = (v: number) => Math.round(v * 1000) / 1000, pr = (v: number) => Math.round(v * 1e4) / 1e4;
+    this.endT = typeof m?.endT === 'number' ? m.endT : ms(this.raceTime);
+    this.endFin.clear();
+    this.endProg.clear();
+    for (const c of this.cars) {
+      if (c.finished && c.finishTime <= this.endT + 0.05) this.endFin.set(c, c.finishTime);
+      this.endProg.set(c, pr(c.progress));
+    }
+    if (Array.isArray(m?.cars)) {
+      for (const [id, f, p] of m.cars as [string, number | null, number][]) {
+        const c = this.carById.get(id);
+        if (!c) continue;
+        if (typeof f === 'number') this.endFin.set(c, f); // a finish this screen hadn't heard about yet
+        if (typeof p === 'number') this.endProg.set(c, p);
+      }
+    }
+    if (this.isLeader) {
+      this.netSend({ t: 'end', endT: this.endT, cars: this.cars.map((c) => [c.id, this.endFin.get(c) ?? null, this.endProg.get(c)!]) });
     }
     this.resultsFinal = true;
+    this.liveResT = 0.25;
     this.phase = 'results';
     this.onPhase('results');
     if (this.isLeader) this.netSend({ t: 'phase', phase: 'results' });
@@ -1121,6 +1298,12 @@ export class Game {
       lp.car.input = inp;
     }
     for (const [car, ai] of this.ai) if (car.local) car.input = racing || lobby || this.phase === 'results' ? this.aiDrive(car, ai, dt) : HOLD;
+    // AI drivers swerve round the moonfall's warning rings (most of the time)
+    if (this.moonfall && racing) for (const [car, ai] of this.ai) {
+      if (!car.local || ai.skill < 0.9) continue; // the less sharp ones don't see it coming
+      const d = this.moonfall.dodge(car);
+      if (d) car.input = { ...car.input, steer: Math.max(-1, Math.min(1, car.input.steer + d)) };
+    }
 
     for (const car of this.cars) if (car.local && car.koT > 0) car.input = emptyInput(); // knocked out: no control
 
@@ -1128,7 +1311,14 @@ export class Game {
       if (!car.local) continue;
       this.tickKnockout(car, dt, racing);
       const prevBoost = car.boosting;
+      const px = car.pos.x, py = car.pos.y, pz = car.pos.z;
+      if (this.gravBySample) car.grav = this.gravBySample[car.idx] ?? 1;
       car.step(dt, this.world);
+      car.portalCool = Math.max(0, car.portalCool - dt);
+      if (this.portals && car.ride <= 0 && car.koT <= 0) {
+        const k = this.portals.check(car, px, py, pz);
+        if (k >= 0) this.passPortal(car, k);
+      }
       car.resetCooldown = Math.max(0, car.resetCooldown - dt);
       car.wormImmune = Math.max(0, car.wormImmune - dt);
       if (car.ride > 0) {
@@ -1154,7 +1344,7 @@ export class Game {
       this.trackProgress(car, dt);
       if (racing || lobby) this.resources(car, dt, racing);
     }
-    for (const car of this.cars) if (!car.local) { car.applyNet(dt, this.world); if (car.ride > 0) car.ride = Math.max(0, car.ride - dt); }
+    for (const car of this.cars) if (!car.local) { car.applyNet(dt, this.world); this.netProgress(car); if (car.ride > 0) car.ride = Math.max(0, car.ride - dt); }
     this.collide();
     if (racing) this.eatCheck();
     this.wreckTick(dt);
@@ -1163,6 +1353,10 @@ export class Game {
     this.worm.update(dt, this.cars.filter((c) => c.local));
     this.colossus.update(dt, []);
     this.colossusDirector(dt);
+    if (this.moonfall) {
+      this.moonfall.update(dt, this.focusCar()?.pos ?? this.locals[0]?.cam.cam.position ?? new THREE.Vector3());
+      if (racing && this.isLeader) this.meteorDirector(dt);
+    }
     if (racing) {
       this.raceTime += dt;
       this.pickupCheck();
@@ -1176,6 +1370,148 @@ export class Game {
   }
 
   private lpOf(car: Car) { return this.locals.find((l) => l.car === car); }
+
+  /** Leader only: call pieces of the moon down on the road ahead of racers (thick and fast on Moonfall). */
+  private meteorDirector(dt: number) {
+    const hz = MAP.hazards, zone = this.meteorZone;
+    if (!hz || !zone) return;
+    const t = this.world.track;
+    const live = (c: Car) => !c.finished && c.koT <= 0 && !this.isStale(c) && c.ride <= 0;
+    this.meteorT -= dt;
+    if (this.meteorT <= 0) {
+      const inZone = this.cars.filter((c) => live(c) && zone[c.idx]);
+      if (inZone.length) {
+        const humans = inZone.filter((c) => c.human);
+        const c = humans.length && Math.random() < 0.65 ? humans[Math.floor(Math.random() * humans.length)] : inZone[Math.floor(Math.random() * inZone.length)];
+        this.callMeteor(c);
+        const ev = hz.meteors[0].every;
+        this.meteorT = ev[0] + Math.random() * (ev[1] - ev[0]);
+      } else this.meteorT = 0.5;
+    }
+    if (hz.meteorStray > 0) {
+      this.strayT -= dt;
+      if (this.strayT <= 0) {
+        this.strayT = hz.meteorStray * (0.7 + Math.random() * 0.6);
+        const open = this.cars.filter((c) => live(c) && !zone[c.idx] && c.surface !== 'rock' && !t.wall[c.idx]);
+        if (open.length) this.callMeteor(open[Math.floor(Math.random() * open.length)]);
+      }
+    }
+  }
+
+  /** A strike on the road where this car is about to be (give or take: you can see it coming). */
+  private callMeteor(c: Car) {
+    const lead = 1.7 * (0.75 + Math.random() * 0.4);
+    const f = c.forward;
+    const side = (Math.random() - 0.5) * 12;
+    const x = c.pos.x + c.vel.x * lead - f.z * side, z = c.pos.z + c.vel.z * lead + f.x * side;
+    if (this.world.inRock(x, z, 0) && !this.meteorZone?.[c.idx]) return; // cover is cover
+    const m = { t: 'meteor', x: +x.toFixed(1), z: +z.toFixed(1), d: 1.7 };
+    this.addMeteor(m.x, m.z, m.d);
+    this.netSend(m);
+  }
+
+  private addMeteor(x: number, z: number, d: number) {
+    this.moonfall?.add(x, z, d);
+    const ref = this.focusCar()?.pos;
+    if (ref && Math.hypot(ref.x - x, ref.z - z) < 160) this.sfx.meteorWarn();
+  }
+
+  /** Every screen: a piece of the moon just landed. Throw this screen's cars, shake, boom. */
+  private meteorImpact(p: THREE.Vector3) {
+    for (const car of this.cars) {
+      if (!car.local || car.koT > 0 || car.finished) continue;
+      const dx = car.pos.x - p.x, dz = car.pos.z - p.z;
+      const d = Math.hypot(dx, dz);
+      const lp = this.lpOf(car);
+      if (d < STRIKE_R && !this.untouchable(car) && car.shield <= 0) {
+        const away = d > 0.3 ? new THREE.Vector3(dx / d, 0, dz / d) : car.forward.clone().negate();
+        car.knock(away, 9 + 9 * (1 - d / STRIKE_R));
+        if (lp) {
+          lp.cam.shake = Math.max(lp.cam.shake, 1.2);
+          if (this.phase === 'race') this.toast(lp, 'HIT BY THE MOONFALL', 'bad');
+          this.haptic(car, [200, 60, 200], 0.9);
+        }
+      } else if (lp && d < 40) {
+        lp.cam.shake = Math.max(lp.cam.shake, 0.7 * (1 - d / 40));
+        if (d < 15 && this.phase === 'race') { car.score += 50; this.toast(lp, 'CLOSE CALL', 'good'); }
+      }
+    }
+    const ref = this.focusCar()?.pos;
+    if (ref) this.sfx.impact(1 - Math.min(1, ref.distanceTo(p) / 260));
+  }
+
+  /** Low-gravity stretches (Shattered World's Gravity Well), eased in and out along the track. */
+  private buildGravity() {
+    const zones = MAP.hazards?.lowGrav ?? [];
+    if (!zones.length) return;
+    const t = this.world.track;
+    const g = new Float32Array(t.N).fill(1);
+    for (const z of zones) {
+      const a = t.cpToSample(z.a), n = (t.cpToSample(z.b) - a + t.N) % t.N;
+      for (let j = -15; j <= n + 15; j++) {
+        const e = j < 0 ? 1 + j / 15 : j > n ? 1 - (j - n) / 15 : 1;
+        const i = t.wrap(a + j);
+        g[i] = Math.min(g[i], 1 + (z.g - 1) * THREE.MathUtils.smoothstep(e, 0, 1));
+      }
+    }
+    this.gravBySample = g;
+  }
+
+  /** Through a sorcerer's portal: out on the road further round, facing along it, with a big boost. */
+  private passPortal(car: Car, k: number) {
+    const p = this.portals!.list[k];
+    const t = this.world.track;
+    const n = p.outN;
+    const sp = Math.max(car.speed, 44);
+    car.pos.set(p.outP.x, this.world.height(p.outP.x, p.outP.z) + 0.4, p.outP.z);
+    car.yaw = Math.atan2(n.x, n.z);
+    car.yawRate = 0;
+    car.spin = 0;
+    car.stunned = 0;
+    car.vel.set(n.x * sp, 0, n.z * sp);
+    car.vy = 1.5;
+    car.grounded = false;
+    car.miniBoost = Math.max(car.miniBoost, 3); // the reward: three seconds of turbo
+    car.portalCool = 1.5;
+    car.offTrackTime = 0;
+    car.stuckT = 0;
+    // the lap goes on from where you came out (no portal skips the start line)
+    car.idx = p.exitIdx;
+    car.lastGoodIdx = p.exitIdx;
+    const sec = Math.floor((p.exitIdx / t.N) * SECTORS);
+    car.sector = sec;
+    car.nextSector = (sec + 1) % SECTORS;
+    car.progress = car.lap + car.idx / t.N;
+    this.lastRear.delete(car);
+    this.portalFx(car, k);
+    this.netSend({ t: 'portal', id: car.id, k });
+    const lp = this.lpOf(car);
+    if (lp) {
+      lp.cam.snap();
+      if (this.phase === 'race') { this.toast(lp, `${p.name} · BOOST!`, 'good'); car.score += 60; }
+      if (lp === this.locals[0]) this.flash = 0.25;
+      this.haptic(car, [40, 30, 120], 0.7);
+      this.sfx.boost();
+    }
+  }
+
+  /** Sparks where a car went in and where it came out, and a ring flashing open behind it (every screen). */
+  private portalFx(car: Car, k: number) {
+    const p = this.portals?.list[k];
+    if (!p) return;
+    this.portals!.flashOut(k);
+    const EMB = new THREE.Color(3.2, 1.3, 0.3);
+    const out = p.outP.clone();
+    out.y += 2;
+    for (const [c, nrm] of [[p.p, p.n], [out, p.outN]] as const) {
+      for (let j = 0; j < 40; j++) {
+        const a = Math.random() * Math.PI * 2, v = 4 + Math.random() * 9;
+        this.fx.emit(c.x, c.y, c.z, Math.cos(a) * v + nrm.x * 6, Math.sin(a) * v * 0.6 + 2, Math.sin(a) * v + nrm.z * 6, EMB, 1, 0.25 + Math.random() * 0.2, 0.9, { gravity: 8, drag: 0.6, glow: true });
+      }
+    }
+    const ref = this.focusCar()?.pos;
+    if (this.lpOf(car) || (ref && (ref.distanceTo(p.p) < 120 || ref.distanceTo(p.outP) < 120))) this.sfx.portal();
+  }
 
   private toast(lp: LocalPlayer, text: string, kind: 'good' | 'bad' | 'info') {
     this.onToast(lp, text, kind);
@@ -1229,8 +1565,7 @@ export class Game {
     const lp = this.lpOf(car);
     if (car.lap > LAPS && !car.finished) {
       car.finished = true;
-      car.finishTime = this.raceTime;
-      if (car.human && this.firstHumanFinish < 0) this.firstHumanFinish = this.raceTime;
+      car.finishTime = Math.round(this.raceTime * 1000) / 1000; // to the millisecond, exactly as the other screens receive it
       if (lp) {
         const place = this.cars.filter((c) => c.finished).length;
         this.toast(lp, place === 1 ? 'VICTORY' : `FINISHED ${place}${place === 2 ? 'ND' : place === 3 ? 'RD' : 'TH'}`, 'good');
@@ -1264,7 +1599,7 @@ export class Game {
       if (car.water <= 0 && car.dehydrated <= 0) {
         car.dehydrated = 2.2;
         car.water = 40;
-        if (lp) { this.toast(lp, 'DEHYDRATED', 'bad'); this.haptic(car, 300, 0.4); }
+        if (lp) { this.toast(lp, MAP.words.waterOut, 'bad'); this.haptic(car, 300, 0.4); }
       }
     }
     // spice recharges slowly once you've stopped boosting for a moment
@@ -1385,9 +1720,9 @@ export class Game {
     const lp = this.lpOf(car);
     if (!lp) return;
     if (before < HONOUR_MAX && car.honour >= HONOUR_MAX) {
-      this.toast(lp, lp.source.type === 'pad' || matchMedia('(pointer: coarse)').matches ? 'FULL HONOUR: TAP THUMPER WHEN READY' : 'FULL HONOUR: PRESS T TO PLANT THE THUMPER', 'good');
+      this.toast(lp, lp.source.type === 'pad' || matchMedia('(pointer: coarse)').matches ? MAP.words.plantTap : MAP.words.plantKey, 'good');
       this.haptic(car, [80, 50, 80, 50, 160], 0.8);
-    } else if (why && amt > 0) this.toast(lp, `${why} +${Math.round(amt)} HONOUR`, 'good');
+    } else if (why && amt > 0) this.toast(lp, `${why} +${Math.round(amt)} ${MAP.words.honour}`, 'good');
   }
 
   /** Touched a rock, a wall or the sand: this run through the hard section isn't clean any more. */
@@ -1434,7 +1769,7 @@ export class Game {
       }
     } else if (k <= span + 8 && car.koT <= 0 && car.pos.y > landTop - 1 && this.chasmScore.get(car) !== car.lap) {
       this.chasmScore.set(car, car.lap);
-      this.addHonour(car, 15, 'CLEARED THE RED CHASM');
+      this.addHonour(car, 15, `CLEARED ${MAP.track.chasmName}`);
     }
   }
 
@@ -1462,9 +1797,9 @@ export class Game {
   private plantThumper(lp: LocalPlayer | undefined) {
     const car = lp?.car;
     if (!lp || !car || this.phase !== 'race' || this.trialState.has(car) || car.ride > 0) return;
-    const why = car.honour < HONOUR_MAX ? `HONOUR ${Math.floor(car.honour)}/${HONOUR_MAX}: NOT YET`
+    const why = car.honour < HONOUR_MAX ? `${MAP.words.honour} ${Math.floor(car.honour)}/${HONOUR_MAX}: NOT YET`
       : car.koT > 0 ? 'NOT WHILE KNOCKED OUT'
-      : car.finished ? '' : car.surface === 'rock' ? 'THUMPERS NEED OPEN SAND, NOT ROCK'
+      : car.finished ? '' : car.surface === 'rock' ? MAP.words.thumperRock
       : !car.grounded ? 'LAND FIRST' : '';
     if (why) { this.toast(lp, why, 'info'); return; }
     if (car.finished) return;
@@ -1504,12 +1839,12 @@ export class Game {
     const st = this.trialState.get(car);
     if (!st) return null;
     const touch = matchMedia('(pointer: coarse)').matches;
-    if (st.judged) return { title: 'HOOKED!', sub: st.auto ? 'YOUR HOOKS BIT · RIDE SHAI-HULUD' : 'THE WATER OF LIFE IS YOURS · RIDE SHAI-HULUD', ring: null, key: '✔', state: 'ok' as const };
+    if (st.judged) return { title: MAP.words.hooked, sub: st.auto ? MAP.words.hookedAuto : MAP.words.hookedEarned, ring: null, key: '✔', state: 'ok' as const };
     const m = Math.round(this.trials.distance(car));
     if (!st.go) {
-      const sub = st.held === 'rock' ? 'GET BACK ON THE SAND · IT CAN\'T REACH YOU ON ROCK' : st.held === 'ko' ? 'HOLD ON… IT WAITS FOR YOU'
+      const sub = st.held === 'rock' ? MAP.words.heldRock : st.held === 'ko' ? 'HOLD ON… IT WAITS FOR YOU'
         : `${m} M · GREEN AT ${GREEN_DIST} M`;
-      return { title: 'SHAI-HULUD COMES', sub, ring: null, key: '' };
+      return { title: MAP.words.comes, sub, ring: null, key: '' };
     }
     const left = CALL_TIME - st.t;
     return { title: 'RIDE IT!', sub: pad || touch ? 'TAP ANYWHERE' : 'CLICK ANYWHERE · OR Q / E', ring: Math.max(0, left / RING_TIME), key: 'RIDE', state: 'go' as const };
@@ -1550,6 +1885,7 @@ export class Game {
   /** An ability hit on a car this screen owns. */
   private abilityHit(t: Car, by: Car, h: Hit, canReflect: boolean): HitResult {
     if (!t.local || t.koT > 0 || t.shield > 0 || t.finished || t.ride > 0 || t.ab.phase > 0) return 'blocked';
+    if (lappedBy(t, by)) return 'blocked'; // a lap ahead of the attacker: immune to its powers
     const lp = this.lpOf(t);
     if (canReflect && t.ab.reflect > 0 && by !== t) {
       if (lp) { this.toast(lp, 'COUNTERED!', 'good'); this.haptic(t, 50, 0.5); }
@@ -1608,12 +1944,12 @@ export class Game {
     this.sfx.roar();
     const lp = this.lpOf(car);
     if (lp) {
-      this.toast(lp, 'WATER OF LIFE: RIDE SHAI-HULUD!', 'good');
+      this.toast(lp, MAP.words.ride, 'good');
       lp.cam.shake = 0.9;
       this.haptic(car, [120, 60, 300], 0.9);
       car.score += 250;
-      if (lp === this.locals[0]) { this.rideMusic?.(); this.rideMusic = this.sfx.wormRide(RIDE_TIME); }
-    } else this.hud.toast(`${car.style.name.toUpperCase()} RIDES SHAI-HULUD!`, 'info');
+      if (lp === this.locals[0]) { this.rideMusic?.(); this.rideMusic = this.sfx.wormRide(RIDE_TIME, MAP.creature === 'leviathan'); }
+    } else this.hud.toast(`${car.style.name.toUpperCase()} ${MAP.words.rides}`, 'info');
   }
 
   /** The ride is over: straight back onto the wheels at full speed, no slowdown. */
@@ -1738,7 +2074,7 @@ export class Game {
     const victim = this.lpOf(car), hitter = by && this.lpOf(by);
     if (victim) {
       victim.cam.shake = 1.2;
-      this.toast(victim, cause === 'worm' ? 'THE WORM GOT YOU' : cause === 'fall' ? 'LOST IN THE RED CHASM' : by ? `KNOCKED OUT BY ${by.style.name.toUpperCase()}` : 'KNOCKED OUT', 'bad');
+      this.toast(victim, cause === 'worm' ? MAP.words.gotYou : cause === 'fall' ? `LOST IN ${MAP.track.chasmName}` : by ? `KNOCKED OUT BY ${by.style.name.toUpperCase()}` : 'KNOCKED OUT', 'bad');
       this.addHonour(car, -20);
       this.scrape(car);
       this.haptic(car, [200, 60, 300], 1);
@@ -1749,7 +2085,7 @@ export class Game {
       this.addHonour(by, 10);
       this.haptic(by, [60, 40, 60], 0.7);
     }
-    if (!victim && !hitter) this.hud.toast(cause === 'worm' ? `The worm got ${car.style.name}` : cause === 'fall' ? `${car.style.name} fell into the Red Chasm` : `${by ? by.style.name : 'Someone'} knocked out ${car.style.name}`, 'info');
+    if (!victim && !hitter) this.hud.toast(cause === 'worm' ? `${MAP.words.gotThem} ${car.style.name}` : cause === 'fall' ? `${car.style.name} fell into ${MAP.words.fellInto}` : `${by ? by.style.name : 'Someone'} knocked out ${car.style.name}`, 'info');
   }
 
   /** Per-step knockout bookkeeping for a car this screen simulates. */
@@ -1867,7 +2203,7 @@ export class Game {
         this.padCool.set(car, 1.2);
         const lp = this.lpOf(car);
         if (lp && this.phase === 'race') {
-          this.toast(lp, 'SPICE RUSH!', 'good');
+          this.toast(lp, MAP.words.spiceRush, 'good');
           this.sfx.boost();
           if (lp === this.locals[0]) this.flash = 0.18;
           this.haptic(car, 90, 0.5);
@@ -1912,7 +2248,7 @@ export class Game {
         car.grounded = false;
         car.spice = Math.min(MAX_SPICE, car.spice + 18);
         const lp = this.lpOf(car);
-        if (lp && this.phase === 'race') { this.toast(lp, 'SPICE BLOW!', 'good'); lp.cam.shake = 0.5; this.haptic(car, [60, 40, 90], 0.7); car.score += 40; this.sfx.boost(); }
+        if (lp && this.phase === 'race') { this.toast(lp, MAP.words.spiceBlow, 'good'); lp.cam.shake = 0.5; this.haptic(car, [60, 40, 90], 0.7); car.score += 40; this.sfx.boost(); }
       }
     }
   }
@@ -1941,7 +2277,7 @@ export class Game {
         w.mesh.visible = false;
         car.water = Math.min(MAX_WATER, car.water + WATER_REFILL);
         const lp = this.lpOf(car);
-        if (lp) { this.sfx.water(); this.toast(lp, `WATER +${WATER_REFILL}`, 'good'); this.haptic(car, 40, 0.3); }
+        if (lp) { this.sfx.water(); this.toast(lp, `${MAP.words.water} +${WATER_REFILL}`, 'good'); this.haptic(car, 40, 0.3); }
         for (let k = 0; k < 30; k++) this.fx.emit(w.pos.x, w.pos.y, w.pos.z, (Math.random() - 0.5) * 9, Math.random() * 10, (Math.random() - 0.5) * 9, WATER_GLOW, 1, 0.6, 0.9, { gravity: 10, grow: 0.5 });
         break;
       }
@@ -1959,7 +2295,9 @@ export class Game {
     lp.lastSection = sec;
     if (sec < 0 || first) return;
     const S = SECTIONS[sec];
-    this.hud.banner(S.name, S.rock ? 'ROCK · SHAI-HULUD CANNOT FOLLOW' : 'OPEN SAND · WALK WITHOUT RHYTHM', !!S.rock);
+    // the Shattered World says what's coming (its hazards are new); Arrakis keeps its rock / open sand line
+    const sub = S.rock ? MAP.words.safe : MAP.hazards && S.tip ? S.tip : MAP.words.open;
+    this.hud.banner(S.name, sub, !!S.rock);
   }
 
   // -------------------------------------------------------------------------
@@ -2015,7 +2353,7 @@ export class Game {
     lp.wasHit = false;
     lp.breachDist = 999;
     if (this.phase === 'race') {
-      this.toast(lp, 'WORMSIGN!', 'bad');
+      this.toast(lp, MAP.words.signAlert, 'bad');
       this.haptic(car!, [120, 80, 120, 80, 200], 0.5);
     }
   }
@@ -2043,10 +2381,10 @@ export class Game {
   private wormGaveUp(car: Car) {
     const lp = this.lpOf(car);
     if (lp && this.phase === 'race') {
-      this.toast(lp, 'SAFE ON ROCK', 'good');
+      this.toast(lp, MAP.creature === 'leviathan' ? 'SAFE UNDER COVER' : 'SAFE ON ROCK', 'good');
       this.sfx.safe();
       car.score += 150;
-      this.addHonour(car, 20, 'ESCAPED THE WORM');
+      this.addHonour(car, 20, MAP.words.escaped);
       lp.hunted = false;
     }
   }
@@ -2054,8 +2392,8 @@ export class Game {
   private wormBreach(at: THREE.Vector3, colossal: boolean) {
     if (colossal) {
       for (const lp of this.locals) { lp.cam.shake = Math.max(lp.cam.shake, 0.35); if (lp.car) this.haptic(lp.car, [200, 100, 400], 0.6); }
-      this.sfx.roar();
-      if (this.phase === 'race') this.hud.toast('SHAI-HULUD!', 'bad');
+      if (MAP.creature === 'leviathan') this.sfx.leviathan(0.6); else this.sfx.roar();
+      if (this.phase === 'race') this.hud.toast(MAP.words.breach, 'bad');
       return;
     }
     for (const lp of this.locals) {
@@ -2066,7 +2404,7 @@ export class Game {
       if (d < 120) this.haptic(lp.car, Math.round(300 * (1 - d / 120)) + 50, 1 - d / 160);
     }
     const d0 = this.player ? at.distanceTo(this.player.pos) : 999;
-    if (d0 < 260) this.sfx.roar();
+    if (d0 < 260) { if (MAP.creature === 'leviathan') this.sfx.leviathan(1 - d0 / 320); else this.sfx.roar(); }
   }
 
   /** Every so often a colossal worm breaches on the horizon. Pure spectacle, local to this screen. */
@@ -2118,6 +2456,7 @@ export class Game {
   }
 
   private update(dt: number, clockDt = dt) {
+    this.followLeaderMap();
     if (!this.paused) {
       this.time += dt;
       if (this.phase === 'countdown') this.tickCountdown(clockDt);
@@ -2125,6 +2464,8 @@ export class Game {
       let n = 0;
       while (this.acc >= STEP && n < 6) { this.stepSim(STEP); this.acc -= STEP; n++; }
       if (n === 6) this.acc = 0;
+      this.syncRaceClock();
+      this.refreshResults(dt);
       this.settleHunts();
       this.animatePickups(dt);
       this.carEffects(dt);
@@ -2144,6 +2485,7 @@ export class Game {
     for (const c of this.cars) if (c.progress > leader.progress) leader = c;
     const duneFocus = this.selecting ? this.showroom.spot : this.focusCar()?.pos ?? this.locals[0]?.cam.cam.position ?? new THREE.Vector3();
     this.dune.update(this.paused ? 0 : dt, this.time, duneFocus, leader?.pos ?? duneFocus);
+    this.portals?.update(this.paused ? 0 : dt, this.time, duneFocus);
     (this.world.material.userData.uniforms.uTime as { value: number }).value = this.time;
     for (const c of this.cars) c.syncModel(dt, this.world);
     if (this.selecting) this.showroomFrame(dt);
@@ -2194,7 +2536,9 @@ export class Game {
   }
 
   private tickCountdown(dt: number) {
-    this.countT -= dt;
+    const now = this.goAt !== null ? this.sharedNow() : null;
+    // lights out together on every screen (and never later than the real clock, or than the host's GO)
+    this.countT = now !== null ? Math.min(this.countT - dt, (this.goAt! - now) / 1000 + 0.6) : this.countT - dt;
     // five pairs of start lights come on one by one, then go out: GO
     const stage = Math.floor((4.2 - this.countT) / 0.65);
     this.decor.startLights.forEach((l, k) => { l.emissiveIntensity = this.countT > 0.6 && Math.floor(k / 2) < stage ? 4 : 0; });
@@ -2272,7 +2616,8 @@ export class Game {
 
       // sand rooster tails
       if (car.grounded && sp > 6) {
-        const rate = (car.surface === 'sand' ? 38 : car.surface === 'track' ? 14 : 4) * Math.min(1.5, sp / 30) * (car.drifting ? 2.2 : 1) * (mine.has(car) ? 1 : 0.6);
+        const rate = (car.surface === 'sand' ? 38 : car.surface === 'track' ? 14 : 4) * Math.min(1.5, sp / 30) * (car.drifting ? (this.isTouch ? 1.6 : 2.2) : 1)
+          * (mine.has(car) ? (this.isTouch ? 0.7 : 1) : (this.isTouch ? 0.4 : 0.6));
         let count = rate * dt;
         while (count > 0) {
           if (Math.random() < count) {
@@ -2361,7 +2706,7 @@ export class Game {
   private ambientSand(dt: number) {
     const c = this.locals[0]?.cam.cam.position;
     if (!c) return;
-    const n = 40 * dt;
+    const n = 40 * dt * (this.isTouch ? 0.45 : 1);
     for (let k = 0; k < n; k++) {
       if (Math.random() > n - k) break;
       const x = c.x + (Math.random() - 0.5) * 140, z = c.z + (Math.random() - 0.5) * 140;
@@ -2405,12 +2750,16 @@ export class Game {
   private layoutViewports() {
     const W = innerWidth, H = innerHeight, n = this.locals.length;
     const vps: Viewport[] = [];
-    if (n <= 1) vps.push({ x: 0, y: 0, w: W, h: H });
-    else if (n === 2) {
-      if (W >= H) { vps.push({ x: 0, y: 0, w: W / 2, h: H }, { x: W / 2, y: 0, w: W / 2, h: H }); }
-      else { vps.push({ x: 0, y: 0, w: W, h: H / 2 }, { x: 0, y: H / 2, w: W, h: H / 2 }); }
-    } else {
-      for (let i = 0; i < n; i++) vps.push({ x: (i % 2) * W / 2, y: Math.floor(i / 2) * H / 2, w: W / 2, h: H / 2 });
+    // up to 8 players: side by side, 2x2, 3x2, 4x2 (turned round on a portrait screen). An odd one out
+    // doesn't leave a hole: the short row's screens are just wider.
+    const long = n <= 1 ? 1 : n <= 2 ? 2 : n <= 4 ? 2 : n <= 6 ? 3 : 4; // screens along the long side
+    const lines = Math.ceil(n / long);
+    const land = W >= H;
+    for (let r = 0, i = 0; r < lines; r++) {
+      const inLine = Math.min(long, n - i), size = (land ? W : H) / inLine, depth = (land ? H : W) / lines;
+      for (let k = 0; k < inLine; k++, i++) {
+        vps.push(land ? { x: k * size, y: r * depth, w: size, h: depth } : { x: r * depth, y: k * size, w: depth, h: size });
+      }
     }
     this.locals.forEach((lp, i) => { lp.vp = vps[i]; lp.cam.setAspect(vps[i].w / vps[i].h); });
     this.hud.setViewports(vps, this.locals.map((l) => ({ name: l.name, color: l.car?.style.primary ?? '#fff' })));
@@ -2459,13 +2808,7 @@ export class Game {
     r.setScissorTest(false);
   }
 
-  private ranked() {
-    return [...this.cars].sort((a, b) => {
-      if (a.finished && b.finished) return a.finishTime - b.finishTime;
-      if (a.finished !== b.finished) return a.finished ? -1 : 1;
-      return b.progress - a.progress || this.cars.indexOf(a) - this.cars.indexOf(b);
-    });
-  }
+  private ranked() { return this.finalOrder(); }
 
   /** Per-player readout (also streamed to that player's phone). */
   playerState(lp: LocalPlayer) {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { MAP } from './maps';
 import type { World } from './world';
 import type { Car } from './car';
 import type { Particles } from './fx';
@@ -12,9 +13,34 @@ export type WormEvent =
   | { e: 'giveup' }
   | { e: 'amb'; x: number; z: number; a: number };
 
-const SAND = new THREE.Color('#d9a066');
-const SAND_DARK = new THREE.Color('#a8703f');
-const SAND_PALE = new THREE.Color('#ecc996');
+/** What the game needs from whatever hunts on the open ground (the sandworm, or the leviathan). */
+export interface Hunter {
+  readonly model: { root: THREE.Object3D };
+  readonly mound: THREE.Object3D;
+  state: 'idle' | 'stalk' | 'tell' | 'breach';
+  target: Car | null;
+  ambient: boolean;
+  cooldown: number;
+  authority: boolean;
+  readonly colossal: boolean;
+  onHit: (car: Car) => void;
+  onBreach: (pos: THREE.Vector3, colossal: boolean) => void;
+  onGiveUp: (car: Car) => void;
+  onEvent: (e: WormEvent) => void;
+  readonly lastBreach: THREE.Vector3;
+  readonly active: boolean;
+  readonly dangerPos: THREE.Vector3;
+  readonly telling: boolean;
+  hunt(car: Car, sideSign?: number, stalkTime?: number): boolean;
+  apply(ev: WormEvent, carById: (id: string) => Car | undefined): void;
+  forceIdle(): void;
+  ambientBreach(at: THREE.Vector3, dir?: THREE.Vector3): void;
+  update(dt: number, cars: Car[]): void;
+}
+
+const SAND = new THREE.Color(MAP.dust.sand);
+const SAND_DARK = new THREE.Color(MAP.dust.dark);
+const SAND_PALE = new THREE.Color(MAP.dust.pale);
 
 import { WormBody, buildHead, type WormHead } from './wormModel';
 export { WormBody, buildHead, type WormHead };
