@@ -86,7 +86,9 @@ export function pruneSessions(db: DB) {
 /** Very small in-memory limiter for sign-in / sign-up attempts. */
 export class Limiter {
   private hits = new Map<string, number[]>();
-  constructor(private max: number, private windowSec: number) {}
+  private max: number;
+  private windowSec: number;
+  constructor(max: number, windowSec: number) { this.max = max; this.windowSec = windowSec; }
   /** Record an attempt; false = over the limit. */
   take(key: string) {
     const t = Date.now(), from = t - this.windowSec * 1000;

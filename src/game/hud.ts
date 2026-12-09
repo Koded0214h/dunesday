@@ -1,3 +1,5 @@
+import type { AudioMix } from './audio';
+import { TIER_NAME, formatPrice, type Tier as HeroTier } from '../shared/catalog';
 import type { Track, RockZone } from './world';
 import type { Hero } from './heroes';
 import { MAP } from './maps';
@@ -20,7 +22,7 @@ export interface HudState {
 }
 
 export interface Standing { name: string; color: string; time: number | null; estimate: boolean; mine: boolean; score: number | null; racing: boolean; lap?: string }
-export interface LobbyPlayer { name: string; color: string; device: string; mine: boolean; host: boolean; hero?: string }
+export interface LobbyPlayer { name: string; color: string; device: string; mine: boolean; host: boolean; hero?: string; ping?: number | null }
 export interface Viewport { x: number; y: number; w: number; h: number }
 
 const CAR_CLASS: Record<string, string> = { apex: 'APEX RALLY RAIDER', raptor: 'RAPTOR TROPHY TRUCK', viper: 'SANDVIPER BUGGY', mammoth: 'MAMMOTH MONSTER RIG' };
@@ -82,6 +84,8 @@ export class Hud {
   private lastOrder = '';
   onPick: (i: number) => void = () => {};
   onConfirm: () => void = () => {};
+  /** TRY FREE on a locked driver (one race per driver per device). */
+  onTry: () => void = () => {};
   onBack: () => void = () => {};
   readonly selectColumns: number;
   private panels: Panel[] = [];
@@ -161,47 +165,61 @@ export class Hud {
           <h1 data-text="DUNESDAY">DUNESDAY</h1>
           <p class="tag">Ride the deep desert · Harvest the spice · Walk without rhythm</p>
         </div>
-        <div class="lobby">
+        <div class="m-top"><div class="acct-mount"></div></div>
+        <section class="m-play">
+          <button class="go">START RACE</button>
+          <div class="waithost hidden">Waiting for the host to start…</div>
+          <div class="menu-btns">
+            <button class="mapbtn pick"><span>MAP</span><b class="map-name"></b></button>
+            <button class="driver pick"><span>DRIVER</span><b class="driver-name"></b></button>
+          </div>
+          <button class="rankedbtn"><b>⚔ RANKED 1V1</b><span>Real players only · climbs the leaderboard</span></button>
+        </section>
+        <section class="m-friends lobby">
+          <div class="mf-head"><b>PLAY WITH FRIENDS</b><span class="pcount"></span></div>
+          <div class="pmode" role="radiogroup" aria-label="How friends play">
+            <button class="pm" data-pm="screen" role="radio" title="Every friend races on their own phone or laptop"><b>OWN SCREENS</b><span>each on their phone / laptop</span></button>
+            <button class="pm" data-pm="pad" role="radio" title="Phones become controllers; up to 8 players share this screen"><b>THIS SCREEN</b><span>phones = controllers · split</span></button>
+          </div>
           <div class="pair">
-            <div class="qr"><img alt="" /></div>
+            <div class="qr"><img alt="QR code to join" /></div>
             <div class="pair-info">
-              <div class="pmode" role="radiogroup" aria-label="How phones play">
-                <button class="pm" data-pm="pad" role="radio" title="Phones are controllers; up to 8 players share this screen"><b>SPLIT SCREEN</b><span>phones = controllers</span></button>
-                <button class="pm" data-pm="screen" role="radio" title="Every phone races on its own screen"><b>MULTIPLAYER</b><span>phone = own screen</span></button>
-              </div>
-              <div class="step scan">Scan to race on your phone</div>
-              <div class="step">Session code</div>
-              <div class="code">····</div>
+              <div class="step scan">Scan to race on your own phone</div>
+              <div class="code" title="Session code">····</div>
               <div class="url"></div>
               <button class="ipnext hidden">wrong address? try next</button>
             </div>
           </div>
           <div class="players">
-            <div class="ph">RACERS <span class="pcount"></span></div>
             <ul class="plist"></ul>
-            <div class="join">
-              <input class="joincode" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" />
-              <button class="joinbtn">JOIN SESSION</button>
+            <div class="m-opts">
+              <button class="botsbtn ghost small" title="Fill the grid with AI drivers">BOTS: <b>ON</b></button>
+              <div class="join">
+                <input class="joincode" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Session code to join" />
+                <button class="joinbtn">JOIN</button>
+              </div>
             </div>
           </div>
-        </div>
-        <div class="menu-btns">
-          <button class="mapbtn ghost">MAP: <b class="map-name"></b></button>
-          <button class="driver ghost">DRIVER: <b class="driver-name"></b></button>
-          <button class="go">START RACE</button>
-        </div>
-        <div class="app-btns">
-          <button class="gfx ghost">GRAPHICS: <b class="gfx-name"></b></button>
-          <button class="fs ghost" title="Full screen (F)">⛶ FULL SCREEN</button>
-          <button class="install ghost hidden">⤓ INSTALL APP</button>
-          <button class="btnsz ghost">BUTTON SIZE</button>
-        </div>
-        <div class="waithost hidden">Waiting for the host to start…</div>
-        <div class="help">
-          <span><b>PHONE</b> scan the code · tilt or tap to steer</span>
-          <span><b>KEYS</b> WASD · SPACE drift · SHIFT boost · R reset</span>
-          <span><b>PAD</b> stick · RT gas · RB drift · X boost</span>
-        </div>
+        </section>
+        <section class="m-ranked hidden">
+          <div class="rk-badge">RANKED 1V1</div>
+          <b class="rk-title">FINDING AN OPPONENT</b>
+          <span class="rk-sub">Another signed-in racer will be matched with you</span>
+          <div class="rk-dots"><i></i><i></i><i></i></div>
+          <button class="rk-leave ghost small">CANCEL</button>
+        </section>
+        <footer class="m-foot">
+          <div class="app-btns">
+            <button class="gfx ghost small">GRAPHICS: <b class="gfx-name"></b></button>
+            <button class="fs ghost small" title="Full screen (F)">⛶ FULL SCREEN</button>
+            <button class="install ghost small hidden">⤓ INSTALL APP</button>
+            <button class="btnsz ghost small">BUTTON SIZE</button>
+          </div>
+          <div class="help">
+            <span><b>KEYS</b> WASD · SPACE drift · SHIFT boost · Q/E powers · R reset</span>
+            <span><b>PAD</b> stick · RT gas · RB drift · X boost</span>
+          </div>
+        </footer>
       </div>
       <div class="select hidden">
         <div class="sel-top">
@@ -214,7 +232,8 @@ export class Hud {
           <div class="sel-tag"></div>
           <div class="sel-class"></div>
           <div class="stats"></div>
-          <button class="confirm">LOCK IN</button>
+          <div class="sel-tier"></div>
+          <div class="sel-actions"><button class="confirm">LOCK IN</button><button class="trybtn hidden">TRY FREE · 1 RACE</button></div>
           <div class="sel-hint">◀ ▶ tilt or arrows to choose · ENTER to lock in</div>
         </div>
         <div class="roster"></div>
@@ -222,7 +241,8 @@ export class Hud {
       <div class="results hidden">
         <div class="res-head"><img class="res-face" alt="" /><h2>RESULTS</h2></div>
         <ol></ol>
-        <div class="res-btns"><button class="again">RACE AGAIN</button><button class="change ghost">CHANGE DRIVER</button></div>
+        <div class="res-join hidden"><img alt="QR code to join this session" /><div><span>FRIENDS JOIN THE NEXT RACE</span><b></b><em></em></div></div>
+        <div class="res-btns"><button class="again">RACE AGAIN</button><button class="change ghost">CHANGE DRIVER</button><button class="leaverk ghost hidden">LEAVE RANKED</button></div>
         <div class="waithost2 hidden">Waiting for the host…</div>
       </div>
       <div class="soundhint hidden">🔇 Click anywhere to turn on sound</div>
@@ -254,12 +274,14 @@ export class Hud {
         <img alt="" />
         <span class="card-num">${h.livery.number}</span>
         <span class="card-name">${h.name}</span>
+        <span class="card-lock"></span>
       </button>`).join('');
     this.el.roster.querySelectorAll<HTMLElement>('.card').forEach((c) => {
       c.addEventListener('click', () => this.onPick(Number(c.dataset.i)));
       c.addEventListener('dblclick', () => this.onConfirm());
     });
     this.el.confirm.addEventListener('click', () => this.onConfirm());
+    this.el.select.querySelector('.trybtn')!.addEventListener('click', () => this.onTry());
     this.el.back.addEventListener('click', () => this.onBack());
     const C = 2 * Math.PI * 84;
     this.el.gauge.style.strokeDasharray = `${C * 0.75} ${C}`;
@@ -360,27 +382,33 @@ export class Hud {
   }
   onMapButton(f: () => void) { this.root.querySelector('.mapbtn')!.addEventListener('click', f); }
 
-  /** The map picker: one card per map, the current one marked. */
-  pickMap(maps: { id: string; name: string; tag: string }[], current: string, canPick: boolean, choose: (id: string) => void) {
+  /** The map picker: one big card per map — art, what's out there, and who decides. */
+  pickMap(maps: { id: string; name: string; tag: string; facts: string[] }[], current: string, canPick: boolean, choose: (id: string) => void) {
     const m = document.createElement('div');
-    m.className = 'modal';
-    m.innerHTML = `<div class="sheet maps"><h3>CHOOSE THE MAP</h3><p class="note"></p><div class="mapcards"></div><button class="x ghost small" aria-label="Close">✕</button></div>`;
-    m.querySelector('.note')!.textContent = canPick ? 'Everyone in the session races on the map you pick.' : 'The host picks the map for everyone in the session.';
+    m.className = 'modal mapmodal';
+    m.innerHTML = `<div class="sheet maps"><div class="maps-head"><h3>CHOOSE THE MAP</h3><p class="note"></p></div><div class="mapcards"></div><button class="x ghost small" aria-label="Close">✕</button></div>`;
+    m.querySelector('.note')!.textContent = canPick ? 'Everyone in your session races where you pick.' : 'The host picks the map for everyone in the session.';
     const cards = m.querySelector('.mapcards')!;
     for (const mp of maps) {
+      const here = mp.id === current;
       const c = document.createElement('button');
-      c.className = `mapcard map-${mp.id}${mp.id === current ? ' on' : ''}`;
-      c.disabled = !canPick;
-      c.innerHTML = `<i class="swatch"></i><b></b><span></span><em>${mp.id === current ? 'RACING HERE' : canPick ? 'TAP TO TRAVEL' : ''}</em>`;
+      c.className = `mapcard map-${mp.id}${here ? ' on' : ''}`;
+      c.disabled = !canPick && !here;
+      c.innerHTML = `<i class="swatch"><em class="mc-flag"></em></i><div class="mc-body"><b></b><span class="mc-tag"></span><ul></ul><strong class="mc-go"></strong></div>`;
       c.querySelector('b')!.textContent = mp.name;
-      c.querySelector('span')!.textContent = mp.tag;
-      c.addEventListener('click', () => { close(); if (mp.id !== current) choose(mp.id); });
+      c.querySelector('.mc-tag')!.textContent = mp.tag;
+      c.querySelector('.mc-flag')!.textContent = here ? 'RACING HERE' : '';
+      c.querySelector('.mc-go')!.textContent = here ? 'KEEP THIS MAP' : canPick ? 'TRAVEL HERE ▸' : 'HOST DECIDES';
+      const ul = c.querySelector('ul')!;
+      for (const f of mp.facts) { const li = document.createElement('li'); li.textContent = f; ul.appendChild(li); }
+      c.addEventListener('click', () => { close(); if (!here) choose(mp.id); });
       cards.appendChild(c);
     }
     const close = () => m.remove();
     m.addEventListener('pointerdown', (e) => { if (e.target === m) close(); });
     m.querySelector('.x')!.addEventListener('click', close);
     document.body.appendChild(m);
+    (cards.querySelector('.mapcard:not(.on):not(:disabled)') as HTMLElement | null)?.focus({ preventScroll: true });
   }
 
   /** Full-screen card while the page reloads into another map. */
@@ -503,8 +531,8 @@ export class Hud {
       b.setAttribute('aria-checked', String(on));
     });
     this.root.querySelector('.step.scan')!.textContent = m === 'pad'
-      ? `Scan with each phone · ${pads}/8 joined`
-      : 'Scan to race on your own phone';
+      ? `Scan with each phone · ${pads}/8 controllers`
+      : 'Friends scan this, or type the code';
   }
   onPhoneMode(f: (m: 'pad' | 'screen') => void) {
     this.root.querySelectorAll<HTMLElement>('.pm').forEach((b) => b.addEventListener('click', () => f(b.dataset.pm as 'pad' | 'screen')));
@@ -517,11 +545,58 @@ export class Hud {
     this.el.ipnext.classList.toggle('hidden', !moreIps);
   }
 
+  /** The session's join code + QR under the results (not in ranked: nobody else can join those). */
+  setResultsJoin(code: string, url: string, qrDataUrl: string) {
+    const j = this.el.results.querySelector('.res-join') as HTMLElement;
+    (j.querySelector('img') as HTMLImageElement).src = qrDataUrl;
+    (j.querySelector('b') as HTMLElement).textContent = code;
+    (j.querySelector('em') as HTMLElement).textContent = url.replace(/^https?:\/\//, '');
+    j.dataset.ready = '1';
+    this.syncResultsJoin();
+  }
+  private resRanked = false;
+  private syncResultsJoin() {
+    const j = this.el.results.querySelector('.res-join') as HTMLElement;
+    j.classList.toggle('hidden', this.resRanked || j.dataset.ready !== '1');
+  }
+
+  /** Party lobby vs ranked: the friends card swaps for the matchmaking card. */
+  setRanked(state: { on: boolean; title?: string; sub?: string; leave?: string }) {
+    const m = this.el.menu;
+    m.classList.toggle('is-ranked', state.on);
+    const card = m.querySelector('.m-ranked') as HTMLElement;
+    card.classList.toggle('hidden', !state.on);
+    if (state.title) (card.querySelector('.rk-title') as HTMLElement).textContent = state.title;
+    if (state.sub !== undefined) (card.querySelector('.rk-sub') as HTMLElement).textContent = state.sub;
+    if (state.leave) (card.querySelector('.rk-leave') as HTMLElement).textContent = state.leave;
+  }
+  onRankedButtons(join: () => void, leave: () => void) {
+    this.el.menu.querySelector('.rankedbtn')!.addEventListener('click', join);
+    this.el.menu.querySelector('.rk-leave')!.addEventListener('click', leave);
+  }
+  setBots(on: boolean, canChange: boolean) {
+    const b = this.el.menu.querySelector('.botsbtn') as HTMLButtonElement;
+    b.querySelector('b')!.textContent = on ? 'ON' : 'OFF';
+    b.classList.toggle('off', !on);
+    b.disabled = !canChange;
+    b.title = canChange ? (on ? 'AI drivers fill the grid — tap for people only' : 'People only — tap to add AI drivers') : 'The host decides';
+  }
+  onBotsButton(f: () => void) { this.el.menu.querySelector('.botsbtn')!.addEventListener('click', f); }
+  get leaveRankedButton() { return this.root.querySelector('.leaverk') as HTMLElement; }
+  /** Results in a ranked match: REMATCH, and a way out. */
+  setRankedResults(on: boolean) {
+    this.leaveRankedButton.classList.toggle('hidden', !on);
+    this.el.again.textContent = on ? 'REMATCH' : 'RACE AGAIN';
+    this.resRanked = on;
+    this.syncResultsJoin();
+  }
+  get accountMount() { return this.el.menu.querySelector('.acct-mount') as HTMLElement; }
+
   setLobby(players: LobbyPlayer[], isHost: boolean, online: boolean) {
     this.el.pcount.textContent = players.length ? `(${players.length})` : '';
     this.el.plist.innerHTML = players.map((p) => `
       <li class="${p.mine ? 'mine' : ''}"><span class="sw" style="background:${p.color}"></span>
-      <span class="nm">${escapeHtml(p.name)}${p.hero ? ` <em>${escapeHtml(p.hero)}</em>` : ''}</span><span class="dv">${p.device}${p.host ? ' · host' : ''}</span></li>`).join('')
+      <span class="nm">${escapeHtml(p.name)}${p.hero ? ` <em>${escapeHtml(p.hero)}</em>` : ''}</span><span class="dv">${escapeHtml(String(p.device))}${p.host ? ' · host' : ''}${p.ping != null ? ` · <b class="pq ${pingClass(p.ping)}">${p.ping} ms</b>` : ''}</span></li>`).join('')
       || '<li class="empty">Connecting…</li>';
     this.el.go.classList.toggle('hidden', !isHost);
     this.el.waithost.classList.toggle('hidden', isHost);
@@ -546,8 +621,28 @@ export class Hud {
   }
   portrait(i: number) { return this.portraits[i] ?? ''; }
 
-  setSelected(i: number) {
+  /** Lock badges on the driver cards (null = owned). */
+  setLocks(locks: ({ tier: HeroTier; price: number } | null)[]) {
+    this.el.roster.querySelectorAll<HTMLElement>('.card').forEach((c, k) => {
+      const l = locks[k];
+      c.classList.toggle('locked', !!l);
+      c.dataset.tier = l?.tier ?? '';
+      (c.querySelector('.card-lock') as HTMLElement).innerHTML = l ? `🔒 ${TIER_NAME[l.tier]}` : '';
+    });
+  }
+
+  setSelected(i: number, lock: { tier: HeroTier; price: number; signedIn: boolean; trial?: 'available' | 'used' | 'ranked' } | null = null, trialOn = false) {
     const h = this.heroes[i];
+    const tierEl = this.el.select.querySelector('.sel-tier') as HTMLElement;
+    tierEl.className = `sel-tier${lock ? ` on t-${lock.tier}` : ''}`;
+    tierEl.textContent = lock
+      ? `${TIER_NAME[lock.tier]} DRIVER · one-time unlock, yours for good${lock.trial === 'used' ? ' · free trial used' : lock.trial === 'ranked' ? ' · no trials in ranked' : ''}`
+      : trialOn ? 'FREE TRIAL · this driver is yours for the next race' : '';
+    if (!lock && trialOn) tierEl.className = 'sel-tier on t-trial';
+    const tryBtn = this.el.select.querySelector('.trybtn') as HTMLElement;
+    tryBtn.classList.toggle('hidden', lock?.trial !== 'available');
+    this.el.confirm.classList.toggle('buy', !!lock);
+    this.el.confirm.textContent = !lock ? 'LOCK IN' : lock.signedIn ? `UNLOCK · ${formatPrice(lock.price)}` : `SIGN IN TO UNLOCK · ${formatPrice(lock.price)}`;
     this.el.roster.querySelectorAll<HTMLElement>('.card').forEach((c, k) => c.classList.toggle('on', k === i));
     const card = this.el.roster.querySelector<HTMLElement>(`.card[data-i="${i}"]`);
     card?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
@@ -579,6 +674,7 @@ export class Hud {
   toast(text: string, kind: 'good' | 'bad' | 'info' = 'info', panel = -1) {
     if (this.trialOn && kind === 'info') return; // the Maker Trial overlay has the stage
     if (this.split && panel >= 0 && this.panels[panel]) { this.panels[panel].toast(text, kind); return; }
+    if (this.el.hud.classList.contains('hidden')) { this.notice(text, kind); return; } // the race HUD (and its toast) is hidden off the track
     const t = this.el.toast;
     t.textContent = text;
     t.className = `toast ${kind}`;
@@ -586,6 +682,64 @@ export class Hud {
     t.classList.add('show');
     clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => t.classList.remove('show'), 1500);
+  }
+
+  /** Messages off the track (lobby, results, driver select): a readable pill at the top, long enough to read. */
+  private noticeTimer = 0;
+  private notice(text: string, kind: string) {
+    let n = this.root.querySelector<HTMLElement>('.notice');
+    if (!n) { n = document.createElement('div'); n.className = 'notice'; n.setAttribute('role', 'status'); this.root.appendChild(n); }
+    n.textContent = text;
+    n.className = `notice ${kind}`;
+    void n.offsetWidth;
+    n.classList.add('show');
+    clearTimeout(this.noticeTimer);
+    this.noticeTimer = window.setTimeout(() => n!.classList.remove('show'), 2200 + text.length * 45);
+  }
+
+  /** Sound panel by the ♪ button: one slider per channel, saved on this device. */
+  toggleAudioPanel(mix: AudioMix, muted: boolean, on: { change: (k: keyof AudioMix, v: number) => void; mute: (m: boolean) => void }) {
+    const old = this.root.querySelector('.audiopanel');
+    if (old) { old.remove(); return; }
+    const rows: [keyof AudioMix, string][] = [['master', 'MASTER'], ['music', 'MUSIC'], ['engine', 'CAR ENGINE'], ['effects', 'EFFECTS']];
+    const p = document.createElement('div');
+    p.className = 'audiopanel';
+    p.setAttribute('role', 'dialog');
+    p.setAttribute('aria-label', 'Sound');
+    p.innerHTML = `<div class="ap-head"><b>SOUND</b><button class="ap-mute ${muted ? 'on' : ''}" aria-pressed="${muted}">${muted ? 'MUTED' : 'MUTE'}</button></div>` +
+      rows.map(([k, label]) => `<label class="ap-row"><span>${label}</span><input type="range" min="0" max="100" step="1" value="${Math.round(mix[k] * 100)}" data-k="${k}" aria-label="${label} volume"><output>${Math.round(mix[k] * 100)}</output></label>`).join('');
+    // keep keys and clicks inside the panel away from the game (WASD, Space…)
+    for (const ev of ['keydown', 'keyup', 'pointerdown', 'click', 'touchstart']) p.addEventListener(ev, (e) => e.stopPropagation());
+    p.querySelectorAll<HTMLInputElement>('input[type=range]').forEach((r) => r.addEventListener('input', () => {
+      (r.nextElementSibling as HTMLOutputElement).value = r.value;
+      on.change(r.dataset.k as keyof AudioMix, Number(r.value) / 100);
+      if (r.dataset.k === 'master' && Number(r.value) > 0) { const b = p.querySelector('.ap-mute')!; b.classList.remove('on'); b.textContent = 'MUTE'; b.setAttribute('aria-pressed', 'false'); }
+    }));
+    const mb = p.querySelector<HTMLButtonElement>('.ap-mute')!;
+    mb.addEventListener('click', () => {
+      const m = !mb.classList.contains('on');
+      mb.classList.toggle('on', m); mb.textContent = m ? 'MUTED' : 'MUTE'; mb.setAttribute('aria-pressed', String(m));
+      on.mute(m);
+    });
+    this.root.appendChild(p);
+    // next to the ♪ button, kept on screen
+    const b = this.el.mute.getBoundingClientRect(), pr = p.getBoundingClientRect();
+    const left = Math.max(8, Math.min(innerWidth - pr.width - 8, b.right - pr.width));
+    const top = b.bottom + 8 + pr.height < innerHeight - 8 ? b.bottom + 8 : Math.max(8, b.top - pr.height - 8);
+    p.style.left = `${left}px`; p.style.top = `${top}px`;
+    const close = (e: Event) => { if (!p.contains(e.target as Node) && e.target !== this.el.mute) { p.remove(); removeEventListener('pointerdown', close, true); removeEventListener('keydown', esc, true); } };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { p.remove(); removeEventListener('pointerdown', close, true); removeEventListener('keydown', esc, true); } };
+    addEventListener('pointerdown', close, true);
+    addEventListener('keydown', esc, true);
+  }
+
+  /** This screen's ping to the server, top of the screen (hidden when playing alone). */
+  setPing(ms: number | null) {
+    let n = this.root.querySelector<HTMLElement>('.netping');
+    if (ms === null) { n?.classList.add('hidden'); return; }
+    if (!n) { n = document.createElement('div'); n.className = 'netping'; n.title = 'Your ping to the game server'; this.root.appendChild(n); }
+    n.className = `netping ${pingClass(ms)}`;
+    n.innerHTML = `<i></i><i></i><i></i>${ms} ms`;
   }
 
   banner(title: string, sub: string, safe: boolean) {
@@ -774,3 +928,6 @@ export class Hud {
 export function escapeHtml(s: string) {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
 }
+
+/** good < 80 ms · ok < 160 ms · bad beyond */
+export function pingClass(ms: number) { return ms < 80 ? 'good' : ms < 160 ? 'ok' : 'bad'; }

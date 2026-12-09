@@ -8,7 +8,9 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "dev:http": "HTTP=1 vite",
-    "tunnel": "cloudflared tunnel --url https://localhost:5173 --no-tls-verify"
+    "tunnel": "cloudflared tunnel --url https://localhost:5173 --no-tls-verify",
+    "start": "node server/prod.ts",
+    "test:server": "node scripts/backend.test.mjs"
   },
   "repository": {
     "type": "git",
@@ -36,5 +38,8 @@
     "@vitejs/plugin-basic-ssl": "^2.3.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
+  },
+  "engines": {
+    "node": ">=23.6"
   }
 }

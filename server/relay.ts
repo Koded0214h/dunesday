@@ -1,4 +1,3 @@
-import type { Plugin } from 'vite';
 import { WebSocketServer, WebSocket } from 'ws';
 import os from 'node:os';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -14,28 +13,62 @@ import type { Duplex } from 'node:stream';
  * The first display is the leader (runs AI, the worm and race flow). If it leaves,
  * the next display takes over.
  *
- * Connect:  /relay?role=display[&room=CODE][&rid=PREVIOUS_ID][&name=...]
+ * Ranked 1v1: /relay?role=display&queue=1v1 (signed in) puts the screen in a session of its own until a
+ * second signed-in player queues; then the two share it, closed to everyone else, no phones, no bots.
+ * The relay remembers which two accounts were matched, so a ranked result can be checked against it.
+ *
+ * Connect:  /relay?role=display[&room=CODE][&join=1][&tok=DEVICE][&name=...]   (or &queue=1v1)
  *           /relay?role=pad&room=CODE[&d=DISPLAY_ID][&name=...]
  * Server → client:
- *   {t:'welcome', id, room, leader}
+ *   {t:'welcome', id, room, leader, mode}  mode: 'party' | 'ranked'
  *   {t:'members', leader, list:[{id, kind, parent, name}]}
  *   {t:'m', from, m}                       relayed payload
  *   {t:'error', msg}
  *   {t:'pong', c, s}                       answer to a ping: c echoed, s = server clock (ms)
+ *   {t:'error', msg, code?}                code: 'noroom' (join=1 and no such game), 'full', 'replaced'
+ *                                          (the same device opened the game again elsewhere: don't reconnect)
  * Client → server:  {to, m}   to = member id | 'displays' | 'room' | 'parent'
  *                   {ping: c}             clock sync (every screen in a room races on the server's clock)
+ *                   {hold: true}          "I'm reloading on purpose" (changing maps): keep me host for the full grace
+ *
+ * Node runs this on one thread, so there are no locks to take: every handler below runs to completion
+ * before the next message is looked at. What can race is the network: a reload's new socket can arrive
+ * before the old one has closed, and two tabs can share a device token. Seats are reclaimed only with
+ * the token that created them, and a reclaimed seat tells the old socket to stop reconnecting.
  */
 
 type Kind = 'display' | 'pad';
-interface Member { id: number; ws: WebSocket | null; kind: Kind; parent: number | null; name: string; graceTimer?: NodeJS.Timeout }
-interface Room { code: string; members: Map<number, Member>; leader: number | null; tokens: Map<string, number> }
+interface Member { id: number; ws: WebSocket | null; kind: Kind; parent: number | null; name: string; tok: string; graceTimer?: NodeJS.Timeout; holdUntil?: number }
+interface Room {
+  code: string; members: Map<number, Member>; leader: number | null; tokens: Map<string, number>; leaderTimer?: NodeJS.Timeout;
+  mode: 'party' | 'ranked';
+  /** ranked: member id → account id, and whether the two seats are filled (then nobody else gets in) */
+  users: Map<number, number>; matched: boolean;
+}
+export interface RelayDeps { whoIs?: (req: IncomingMessage) => { id: number; username: string } | null }
+const RANKED_MEMORY_MS = 3 * 3600 * 1000; // results can be logged this long after a ranked match
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const GRACE_MS = 20000; // a screen reloading (into another map, say) keeps its seat and its phones
+const LEADER_GRACE_MS = 4000; // a host that drops mid-race hands the race to another screen this soon
+const MAX_MEMBERS = 32; // per session: 8 phones on each of a few screens
+const MAX_ROOMS = 5000;
+const MAX_PAYLOAD = 64 * 1024;
+const MSG_BUDGET = 240; // messages per second per socket (displays send ~25, phones ~35)
 
-export function relayPlugin(): Plugin {
+/** Names are shown to everyone: no control characters, at most 20 characters. */
+const cleanName = (s: string | null) => (s || '').replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim().slice(0, 20);
+
+export function createRelay(deps: RelayDeps = {}) {
   const rooms = new Map<string, Room>();
-  const wss = new WebSocketServer({ noServer: true });
+  /** ranked session code → the two accounts in it (kept a while after the session ends) */
+  const rankedPairs = new Map<string, { users: [number, number]; at: number }>();
+  const newRoom = (code: string, mode: Room['mode']): Room => {
+    const r: Room = { code, members: new Map(), leader: null, tokens: new Map(), mode, users: new Map(), matched: false };
+    rooms.set(code, r);
+    return r;
+  };
+  const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_PAYLOAD });
   let nextId = 1;
 
   const genCode = () => {
@@ -56,63 +89,89 @@ export function relayPlugin(): Plugin {
     const msg = JSON.stringify(roster(room));
     for (const m of room.members.values()) send(m, msg);
   };
-  const electLeader = (room: Room) => {
+  /** The leader stays the leader while it's here (or briefly away); otherwise the oldest online screen. */
+  const electLeader = (room: Room, force = false) => {
     const cur = room.leader !== null ? room.members.get(room.leader) : undefined;
-    if (cur && cur.kind === 'display') return;
+    if (cur && cur.kind === 'display' && (cur.ws || !force)) return;
     const displays = [...room.members.values()].filter((m) => m.kind === 'display').sort((a, b) => a.id - b.id);
-    room.leader = displays[0]?.id ?? null;
+    room.leader = (displays.find((m) => m.ws) ?? displays[0])?.id ?? null;
   };
   const removeMember = (room: Room, m: Member) => {
-    room.members.delete(m.id);
+    clearTimeout(m.graceTimer);
+    room.members.delete(m.id); // its token stays: back later, it gets the same id (and car) again
     // pads attached to a vanished display get re-parented to the leader
     electLeader(room);
     for (const p of room.members.values()) if (p.kind === 'pad' && p.parent === m.id) p.parent = room.leader;
-    if (room.members.size === 0) rooms.delete(room.code);
+    if (room.members.size === 0) { clearTimeout(room.leaderTimer); rooms.delete(room.code); }
     else broadcastRoster(room);
   };
 
-  function onConnection(ws: WebSocket, url: URL) {
+  const refuse = (ws: WebSocket, msg: string, code?: string) => {
+    ws.send(JSON.stringify({ t: 'error', msg, code }));
+    ws.close();
+  };
+
+  function onConnection(ws: WebSocket, url: URL, req: IncomingMessage) {
     const rawRole = url.searchParams.get('role');
     if (rawRole !== 'pad' && rawRole !== 'display') {
       // an old cached page from before sessions existed
-      ws.send(JSON.stringify({ t: 'error', msg: 'This page is out of date — please reload it' }));
-      ws.close();
+      refuse(ws, 'This page is out of date — please reload it');
       return;
     }
     const role: Kind = rawRole;
-    const name = (url.searchParams.get('name') || '').slice(0, 20);
+    const name = cleanName(url.searchParams.get('name'));
     let code = (url.searchParams.get('room') || '').toUpperCase();
     let room = code ? rooms.get(code) : undefined;
+    const tok = (url.searchParams.get('tok') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+
+    // ranked matchmaking: join the oldest screen that's waiting (someone else, still connected), or wait
+    let account: { id: number; username: string } | null = null;
+    if (url.searchParams.get('queue') === '1v1') {
+      account = deps.whoIs?.(req) ?? null;
+      if (role !== 'display' || !account) { refuse(ws, 'Sign in to play ranked 1v1', 'signin'); return; }
+      const acc = account;
+      const waiting = [...rooms.values()].find((x) => x.mode === 'ranked' && !x.matched && x.members.size === 1
+        && [...x.members.values()].every((m) => m.ws && x.users.get(m.id) !== acc.id));
+      room = waiting ?? newRoom(genCode(), 'ranked');
+      code = room.code;
+    } else if (room?.mode === 'ranked') {
+      // a ranked session only takes back its own two screens (a reload), never a third, never a phone
+      const back = tok ? room.tokens.get(tok) : undefined;
+      if (role === 'pad' || !back || !room.members.has(back)) { refuse(ws, role === 'pad' ? 'Ranked games are one player per screen — no controllers' : 'That game is a ranked match', 'full'); return; }
+    }
 
     if (!room) {
-      if (role === 'pad') {
-        send({ id: 0, ws, kind: 'pad', parent: null, name } as Member, { t: 'error', msg: `No game found with code ${code || '(none)'}` });
-        ws.close();
+      // phones, and screens typing a code in, join existing games only (a typo must not make an empty one)
+      if (role === 'pad' || url.searchParams.get('join') === '1') {
+        refuse(ws, `No game found with code ${code || '(none)'}`, 'noroom');
         return;
       }
+      if (rooms.size >= MAX_ROOMS) { refuse(ws, 'The server is full — try again in a minute', 'full'); return; }
       // a display creating a new session (keeps its old code if it's free — survives server restarts)
       code = /^[A-Z]{4}$/.test(code) ? code : genCode();
-      room = { code, members: new Map(), leader: null, tokens: new Map() };
-      rooms.set(code, room);
+      room = newRoom(code, 'party');
     }
     const r = room;
 
-    // A display reconnecting after a reload takes back its old member id, so its pads stay attached.
-    // Identity: a device token (stable across reconnects, sleep, reloads) maps to the same member id.
-    const tok = (url.searchParams.get('tok') || '').slice(0, 64);
-    const rid = (tok && r.tokens.get(tok)) || Number(url.searchParams.get('rid') || 0);
+    // A device coming back (reload, sleep, flaky Wi-Fi) takes back its old member id, so its pads stay
+    // attached. Only its own device token can do that: a bare id in the URL can't take someone's seat.
+    const rid = tok ? r.tokens.get(tok) : undefined;
     let me = rid ? r.members.get(rid) : undefined;
-    if (!me && tok && r.tokens.has(tok)) {
+    if (me && me.tok !== tok) me = undefined;
+    if (!me && rid) {
       // it was dropped after a long absence: bring it back with its old id
-      const id = r.tokens.get(tok)!;
       let parent: number | null = null;
       if (role === 'pad') {
         const d = Number(url.searchParams.get('d') || 0);
         parent = d && r.members.get(d)?.kind === 'display' ? d : r.leader;
       }
-      me = { id, ws: null, kind: role, parent, name };
-      r.members.set(id, me);
+      me = { id: rid, ws: null, kind: role, parent, name, tok };
     }
+    if (!(me && r.members.has(me.id)) && r.members.size >= MAX_MEMBERS) {
+      refuse(ws, 'That game is full', 'full');
+      return;
+    }
+    if (me && !r.members.has(me.id)) r.members.set(me.id, me);
     if (me && me.kind === role) {
       clearTimeout(me.graceTimer);
       if (role === 'pad') {
@@ -124,27 +183,44 @@ export function relayPlugin(): Plugin {
       const old = me.ws;
       me.ws = ws;
       if (name) me.name = name;
-      if (old && old !== ws) old.close();
+      // the same device opened the game again (a duplicated tab, say): the older copy stops, rather than
+      // the two taking the seat from each other forever
+      if (old && old !== ws) refuse(old, 'Dunesday was opened again on this device — this copy has stopped', 'replaced');
     } else {
       let parent: number | null = null;
       if (role === 'pad') {
         const d = Number(url.searchParams.get('d') || 0);
         parent = d && r.members.get(d)?.kind === 'display' ? d : r.leader;
       }
-      me = { id: nextId++, ws, kind: role, parent, name };
+      me = { id: nextId++, ws, kind: role, parent, name, tok };
       r.members.set(me.id, me);
     }
     if (tok) r.tokens.set(tok, me.id);
     const self = me;
+    if (r.mode === 'ranked' && account) {
+      r.users.set(self.id, account.id);
+      const ids = [...new Set(r.users.values())];
+      if (!r.matched && ids.length === 2) { r.matched = true; rankedPairs.set(r.code, { users: [ids[0], ids[1]], at: Date.now() }); }
+    }
+    if (r.leader === self.id) clearTimeout(r.leaderTimer);
     electLeader(r);
-    send(self, { t: 'welcome', id: self.id, room: r.code, leader: r.leader, parent: self.parent });
+    send(self, { t: 'welcome', id: self.id, room: r.code, leader: r.leader, parent: self.parent, mode: r.mode });
     if (process.env.RELAY_DEBUG) console.log(`[relay] ${role} ${self.id} joined ${r.code} (state ${ws.readyState})`);
     broadcastRoster(r);
 
+    let budget = MSG_BUDGET, budgetAt = Date.now();
     ws.on('message', (data) => {
-      let env: { to?: number | string; m?: unknown; ping?: unknown };
+      if (self.ws !== ws) return; // an old socket still talking after its seat was taken back
+      // a runaway or hostile client can't flood the room
+      const t = Date.now();
+      budget = Math.min(MSG_BUDGET, budget + ((t - budgetAt) / 1000) * MSG_BUDGET);
+      budgetAt = t;
+      if (budget < 1) return;
+      budget -= 1;
+      let env: { to?: number | string; m?: unknown; ping?: unknown; hold?: unknown };
       try { env = JSON.parse(data.toString()); } catch { return; }
       if (typeof env.ping === 'number') { send(self, { t: 'pong', c: env.ping, s: Date.now() }); return; }
+      if (env.hold === true) { self.holdUntil = Date.now() + 30000; return; }
       if (env.m === undefined) return;
       const out = JSON.stringify({ t: 'm', from: self.id, m: env.m });
       const to = env.to ?? (self.kind === 'pad' ? 'parent' : 'displays');
@@ -157,6 +233,16 @@ export function relayPlugin(): Plugin {
     ws.on('close', () => {
       if (self.ws !== ws) return; // replaced by a newer connection
       self.ws = null;
+      // a host that drops mid-race: give it a moment (a reload), then hand the race to another screen
+      if (r.leader === self.id) {
+        clearTimeout(r.leaderTimer);
+        r.leaderTimer = setTimeout(() => {
+          if (self.ws || !rooms.has(r.code)) return;
+          electLeader(r, true);
+          for (const p of r.members.values()) if (p.kind === 'pad' && p.parent === self.id && r.leader !== null) p.parent = r.leader;
+          broadcastRoster(r);
+        }, (self.holdUntil ?? 0) > Date.now() ? GRACE_MS : LEADER_GRACE_MS);
+      }
       broadcastRoster(r);
       // Give a reloading page a few seconds to come back before dropping it.
       self.graceTimer = setTimeout(() => { if (!self.ws) removeMember(r, self); }, self.kind === 'display' ? GRACE_MS : 20000);
@@ -170,7 +256,7 @@ export function relayPlugin(): Plugin {
       const url = new URL(req.url, 'http://localhost');
       wss.handleUpgrade(req, socket, head, (ws) => {
         wss.emit('connection', ws, req);
-        onConnection(ws, url);
+        onConnection(ws, url, req);
       });
     });
   }
@@ -207,24 +293,27 @@ export function relayPlugin(): Plugin {
   }, 10000).unref();
   wss.on('connection', (ws) => {
     const w = ws as WebSocket & { alive?: boolean };
+    // a bad frame (oversized, malformed) from one client must only drop that client — without this
+    // handler Node treats it as an unhandled error and the whole server goes down
+    ws.on('error', () => ws.terminate());
     w.alive = true;
     ws.on('pong', () => { w.alive = true; });
   });
 
-  return {
-    name: 'dunesday-relay',
-    configureServer(server) {
-      server.middlewares.use('/api/lan', lanHandler);
-      // debug: who is in which session
-      server.middlewares.use('/api/rooms', (_req, res) => {
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify([...rooms.values()].map((r) => roster(r) && { code: r.code, ...roster(r) })));
-      });
-      attach(server.httpServer as never);
-    },
-    configurePreviewServer(server) {
-      server.middlewares.use('/api/lan', lanHandler);
-      attach(server.httpServer as never);
-    },
+  /** Debug (dev server only): who is in which session. */
+  const roomsHandler = (_req: IncomingMessage, res: ServerResponse) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify([...rooms.values()].map((r) => ({ code: r.code, mode: r.mode, matched: r.matched, ...roster(r) }))));
   };
+  const stats = () => ({ rooms: rooms.size, sockets: wss.clients.size });
+
+  /** Who `userId` was matched against in ranked session `code` (null: not a ranked pair with them). */
+  const rankedOpponent = (code: string, userId: number) => {
+    const p = rankedPairs.get(code);
+    if (!p || Date.now() - p.at > RANKED_MEMORY_MS) return null;
+    return p.users[0] === userId ? p.users[1] : p.users[1] === userId ? p.users[0] : null;
+  };
+  setInterval(() => { for (const [k, p] of rankedPairs) if (Date.now() - p.at > RANKED_MEMORY_MS) rankedPairs.delete(k); }, 600000).unref();
+
+  return { attach, lanHandler, roomsHandler, stats, rankedOpponent };
 }

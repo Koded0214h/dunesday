@@ -29,6 +29,18 @@ import { Portals } from './portals';
 import { Moonfall, STRIKE_R } from './moonfall';
 import { MAP, MAPS, MAP_ORDER, saveMap, type MapId } from './maps';
 import type { Session } from '../net';
+import { isFree, tierOf, priceOf, formatPrice } from '../shared/catalog';
+
+const TRIALS_KEY = 'dunesday-trials';
+/** Free trials used on this device. A trial still 'racing' at load means the page closed mid-race: spent. */
+function loadTrials(): Record<string, 'armed' | 'racing' | 'used'> {
+  try {
+    const t = JSON.parse(localStorage.getItem(TRIALS_KEY) ?? '{}') as Record<string, string>;
+    const out: Record<string, 'armed' | 'racing' | 'used'> = {};
+    for (const [k, v] of Object.entries(t)) if (v === 'armed' || v === 'used') out[k] = v; else if (v === 'racing') out[k] = 'used';
+    return out;
+  } catch { return {}; }
+}
 
 export type Phase = 'lobby' | 'countdown' | 'race' | 'results';
 
@@ -261,7 +273,9 @@ export class Game {
     this.worm.onEvent = (e) => this.netSend({ t: 'worm', ev: e });
 
     const savedHero = HEROES.findIndex((h) => h.id === localStorage.getItem('dunesday-hero'));
-    this.selIndex = savedHero >= 0 ? savedHero : Math.floor(Math.random() * HEROES.length);
+    const free = HEROES.map((_, i) => i).filter((i) => this.owns(i));
+    this.selIndex = savedHero >= 0 && this.owns(savedHero) ? savedHero : free[Math.floor(Math.random() * free.length)];
+    try { localStorage.setItem('dunesday-hero', HEROES[this.selIndex].id); } catch { /* private mode */ } // the same driver after a reload
     this.showroom = this.buildShowroom();
     this.hud = new Hud(uiRoot, HEROES);
     this.hud.setTrack(this.world.track, this.world.rockZones);
@@ -277,8 +291,13 @@ export class Game {
     this.hud.setMap(MAP.name, true);
     if (MAP.words.brand) this.hud.setBrand(MAP.words.brand[0], MAP.words.brand[1]);
     this.hud.onPick = (i) => { this.unlockAudio(); this.select(i); };
-    this.hud.onConfirm = () => { this.unlockAudio(); this.closeSelect(true); };
+    this.hud.onConfirm = () => {
+      this.unlockAudio();
+      if (this.owns(this.selIndex)) this.closeSelect(true);
+      else this.onBuyHero(this.selIndex);
+    };
     this.hud.onBack = () => this.closeSelect(false);
+    this.hud.onTry = () => { this.unlockAudio(); this.startTrial(this.selIndex); };
     this.hud.onAbility = (m) => (m === 'thump' ? this.plantThumper(this.locals[0]) : this.useAbility(this.locals[0], m));
     addEventListener('keydown', (e) => {
       if (!this.selecting || e.repeat) return;
@@ -289,10 +308,15 @@ export class Game {
       if (e.code === 'ArrowDown' || e.code === 'KeyS') this.select(this.selIndex + this.hud.selectColumns);
       if (e.code === 'Escape') this.closeSelect(false);
     });
-    this.hud.muteButton.addEventListener('click', () => {
+    this.hud.muteButton.classList.toggle('off', this.sfx.muted || this.sfx.mix.master === 0);
+    this.hud.muteButton.addEventListener('click', (e) => {
+      e.stopPropagation();
       this.unlockAudio();
-      this.sfx.setMuted(!this.sfx.muted);
-      this.hud.muteButton.classList.toggle('off', this.sfx.muted);
+      // the sound panel: master, music, engine, effects + mute
+      this.hud.toggleAudioPanel(this.sfx.mix, this.sfx.muted, {
+        change: (k, v) => { this.sfx.setMix(k, v); this.hud.muteButton.classList.toggle('off', this.sfx.muted || this.sfx.mix.master === 0); },
+        mute: (m) => { this.sfx.setMuted(m); this.hud.muteButton.classList.toggle('off', m || this.sfx.mix.master === 0); },
+      });
     });
     this.hud.tiltToggle.addEventListener('click', async () => {
       if (this.input.useTilt) { this.input.useTilt = false; }
@@ -404,6 +428,32 @@ export class Game {
   get myId() { return this.session?.open ? this.session.id : 0; }
   get isLeader() { return this.session ? this.session.isLeader : true; }
   get multiDisplay() { return !!this.session?.open && this.session.displays.filter((d) => d.online).length > 1; }
+  /** A matchmade ranked 1v1: one player per screen, no bots, starts itself once both are in. */
+  get ranked() { return !!this.session?.open && this.session.mode === 'ranked'; }
+  /** Host's choice for party games: fill the grid with AI drivers, or race people only. */
+  bots = localStorage.getItem('dunesday-bots') !== 'off';
+  /** What the host chose (shown, not editable, on the other screens). */
+  leaderBots = true;
+  get botsShown() { return this.isLeader ? this.bots : this.leaderBots; }
+  setBots(on: boolean) {
+    this.bots = on;
+    this.announceRoster();
+    try { localStorage.setItem('dunesday-bots', on ? 'on' : 'off'); } catch { /* private mode */ }
+    this.buildPreview();
+    this.onLobbyChange();
+  }
+  /** A race this screen's account holder took part in just ended (main.ts logs it on their profile). */
+  onRaceEnd: (r: { raceKey: string; map: string; hero: string; place: number; field: number; humans: number; timeMs: number | null; laps: number; score: number; ranked: boolean; room: string }) => void = () => {};
+  private rankedStartT = -1;
+  /** Ranked lobby: both screens in → a short "match found" count, then the leader starts. */
+  private rankedLobby(dt: number) {
+    if (!this.ranked || this.phase !== 'lobby') { this.rankedStartT = -1; return; }
+    const both = (this.session?.displays.filter((d) => d.online).length ?? 0) >= 2 && this.lobbyPlayers().length >= 2;
+    if (!both) { if (this.rankedStartT >= 0) this.hud.toast('Opponent left — waiting for a new one', 'info'); this.rankedStartT = -1; return; }
+    if (this.rankedStartT < 0) { this.rankedStartT = 5; this.hud.toast('MATCH FOUND', 'good'); this.sfx.boost(); }
+    this.rankedStartT -= dt;
+    if (this.rankedStartT <= 0 && this.isLeader) { this.rankedStartT = 99; this.startRace(); }
+  }
 
   private unlockAudio() {
     this.sfx.unlock();
@@ -539,6 +589,88 @@ export class Game {
   // Driver select (this screen's first player)
   // -------------------------------------------------------------------------
 
+  // -------------------------------------------------------------------------
+  // Driver ownership: starter drivers are free; the rest are unlocked once per account
+  // (src/shared/catalog.ts). Everyone racing on this screen uses this screen's account.
+  // -------------------------------------------------------------------------
+
+  private unlocked = new Set<string>();
+  signedIn = false;
+  /** Locked driver's UNLOCK button (main.ts opens sign-in or checkout). */
+  onBuyHero: (heroIdx: number) => void = () => {};
+
+  owns(i: number) { const h = HEROES[i]; return !!h && (isFree(h.id) || this.unlocked.has(h.id) || this.onTrial(h.id)); }
+
+  // ---- free trials: one race with each locked driver, per device (never in ranked: rating needs the real thing)
+  private freeTrials: Record<string, 'armed' | 'racing' | 'used'> = loadTrials();
+  private saveTrials() { try { localStorage.setItem(TRIALS_KEY, JSON.stringify(this.freeTrials)); } catch { /* private mode */ } }
+  /** This driver is on a free trial right now (picked, or in the race it's for). */
+  private onTrial(id: string) { const t = this.freeTrials[id]; return !this.ranked && (t === 'armed' || t === 'racing'); }
+  private freeTrialState(id: string): 'available' | 'used' | 'ranked' { return this.freeTrials[id] === 'used' ? 'used' : this.ranked ? 'ranked' : 'available'; }
+  /** TRY FREE: arm the trial and lock the driver in for the next race. */
+  private startTrial(i: number) {
+    const h = HEROES[i];
+    if (!h || this.owns(i) || this.freeTrialState(h.id) !== 'available') return;
+    // one trial armed at a time: switching to another gives the first one back
+    for (const [k, v] of Object.entries(this.freeTrials)) if (v === 'armed') delete this.freeTrials[k];
+    this.freeTrials[h.id] = 'armed';
+    this.saveTrials();
+    this.setUnlocks([...this.unlocked], this.signedIn);
+    this.select(i, true);
+    this.closeSelect(true);
+    this.hud.toast(`${h.name}: free trial — one race`, 'good');
+  }
+  /** Race started: armed trials being driven are now spent (quitting doesn't give them back). */
+  private trialsOnStart() {
+    const driving = new Set(this.locals.map((l) => HEROES[l.hero]?.id));
+    let changed = false;
+    for (const [k, v] of Object.entries(this.freeTrials)) if (v === 'armed' && driving.has(k)) { this.freeTrials[k] = 'racing'; changed = true; }
+    if (changed) this.saveTrials();
+  }
+  /** Race over: trials end, drivers go back to locked (with a nudge to unlock). */
+  private trialsOnEnd() {
+    const ended = Object.entries(this.freeTrials).filter(([, v]) => v === 'racing').map(([k]) => k);
+    if (!ended.length) return;
+    for (const k of ended) this.freeTrials[k] = 'used';
+    this.saveTrials();
+    this.setUnlocks([...this.unlocked], this.signedIn); // locked again: move off it
+    const h = HEROES.find((x) => x.id === ended[0]);
+    if (h) window.setTimeout(() => this.hud.toast(`Free trial over — unlock ${h.name} for ${formatPrice(priceOf(h.id))}`, 'info'), 2500);
+  }
+
+  /** The account changed (sign in / out / a purchase): re-lock, and move anyone off a driver they lost. */
+  setUnlocks(ids: string[], signedIn: boolean) {
+    this.unlocked = new Set(ids);
+    this.signedIn = signedIn;
+    this.hud.setLocks(HEROES.map((h, i) => (this.owns(i) ? null : { tier: tierOf(h.id), price: priceOf(h.id) })));
+    if (!this.selecting && !this.owns(this.selIndex)) this.selIndex = this.nextOwned(this.selIndex, 1);
+    if (this.phase === 'lobby' || this.phase === 'results') {
+      for (const lp of this.locals) if (!this.owns(lp.hero)) lp.hero = this.heroFor(lp.slot);
+      this.announceRoster();
+    }
+    if (this.selecting) this.select(this.selIndex, true);
+    this.refreshDriverChip();
+  }
+
+  /** The nearest owned driver from i, stepping by dir (i itself if owned). */
+  private nextOwned(i: number, dir: 1 | -1) {
+    const n = HEROES.length;
+    for (let k = 0; k < n; k++) {
+      const j = (((i + k * dir) % n) + n) % n;
+      if (this.owns(j)) return j;
+    }
+    return 0;
+  }
+
+  /** A driver was just bought: select it and lock it in. */
+  heroBought(heroId: string) {
+    const i = HEROES.findIndex((h) => h.id === heroId);
+    if (i < 0) return;
+    this.unlocked.add(heroId);
+    this.setUnlocks([...this.unlocked], this.signedIn);
+    if (this.selecting) { this.select(i, true); this.closeSelect(true); }
+  }
+
   openSelect() {
     if (this.phase !== 'lobby' && this.phase !== 'results') return;
     this.selecting = true;
@@ -558,7 +690,8 @@ export class Game {
   closeSelect(keep: boolean) {
     if (!this.selecting) return;
     this.selecting = false;
-    if (!keep) this.selIndex = this.selPrev;
+    keep = keep && this.owns(this.selIndex); // a locked driver can be looked at, not raced
+    if (!keep) this.selIndex = this.owns(this.selPrev) ? this.selPrev : this.nextOwned(this.selPrev, 1);
     this.hud.showSelect(false);
     this.showroom.light.intensity = 0;
     this.showroom.light.visible = false; // a hidden light costs nothing; an unlit one still does on every pixel
@@ -580,7 +713,8 @@ export class Game {
     i = ((i % n) + n) % n;
     if (i !== this.selIndex && !silent) this.sfx.spice();
     this.selIndex = i;
-    this.hud.setSelected(i);
+    const id = HEROES[i].id;
+    this.hud.setSelected(i, this.owns(i) ? null : { tier: tierOf(id), price: priceOf(id), signedIn: this.signedIn, trial: this.freeTrialState(id) }, this.onTrial(id) && !this.unlocked.has(id) && !isFree(id));
     const sr = this.showroom;
     for (const c of this.showCars.values()) c.model.root.visible = false;
     const car = this.showCar(i);
@@ -649,7 +783,7 @@ export class Game {
   }
 
   /** Hero for a player on this screen: the first player's pick, extra phones get different ones. */
-  private heroFor(slot: number) { return (this.selIndex + slot * 3) % HEROES.length; }
+  private heroFor(slot: number) { return this.nextOwned((this.selIndex + slot * 3) % HEROES.length, 1); }
 
   private refreshDriverChip() {
     const h = HEROES[this.selIndex];
@@ -664,6 +798,7 @@ export class Game {
   refreshLocalPlayers() {
     if (this.phase !== 'lobby' && this.phase !== 'results') { this.rebindPads(); return; } // keep players fixed mid-race
     const pads = this.session?.open ? this.session.padsOf(this.session.id).slice(0, MAX_LOCAL) : [];
+    if (this.ranked) pads.length = 0; // ranked: one player per screen, on the screen itself
     const want: { source: InputSource; name: string }[] = pads.length
       ? pads.map((p, k) => ({ source: { type: 'pad', id: p.id } as InputSource, name: p.name || `Phone ${k + 1}` }))
       : [{ source: { type: 'local' }, name: this.localName() }];
@@ -728,7 +863,7 @@ export class Game {
 
   announceRoster() {
     this.rosters.set(this.myId, this.myRoster());
-    this.netSend({ t: 'roster', players: this.myRoster(), map: MAP.id });
+    this.netSend({ t: 'roster', players: this.myRoster(), map: MAP.id, bots: this.bots });
     this.hud.setMap(MAP.name, this.isLeader);
     this.onLobbyChange();
   }
@@ -742,7 +877,11 @@ export class Game {
   private travelling = false;
 
   private openMapPicker() {
-    const maps = MAP_ORDER.map((id) => ({ id, name: MAPS[id].name, tag: MAPS[id].tag }));
+    const FACTS: Record<string, string[]> = {
+      arrakis: ['Shai-Hulud hunts the loudest car', 'Spice blows, water caches, rock gauntlets', 'Earn honour, plant a thumper, ride the worm'],
+      shattered: ['The Leviathan circles overhead', 'Low gravity stretches · long, floaty jumps', 'Moonfall strikes and sorcerers’ portals'],
+    };
+    const maps = MAP_ORDER.map((id) => ({ id, name: MAPS[id].name, tag: MAPS[id].tag, facts: FACTS[id] ?? [] }));
     this.hud.pickMap(maps, MAP.id, this.isLeader, (id) => {
       if (!this.isLeader) return;
       this.netSend({ t: 'map', id });
@@ -755,6 +894,7 @@ export class Game {
     if (this.travelling || !(id in MAPS) || id === MAP.id) return;
     this.travelling = true;
     saveMap(id);
+    this.session?.holdSeat(); // a planned reload: stay host, keep the phones
     this.hud.travel(MAPS[id].name);
     const u = new URL(location.href);
     u.searchParams.delete('map');
@@ -778,7 +918,8 @@ export class Game {
       const list = id === this.myId ? this.myRoster() : this.rosters.get(id) ?? [];
       for (const e of list) {
         const h = HEROES[e.hero] ?? HEROES[0];
-        out.push({ name: e.name, color: h.ui.a, hero: h.name, device: e.device, mine: id === this.myId, host: id === (this.session?.leader ?? this.myId), owner: id, slot: e.slot, heroIdx: HEROES.indexOf(h) });
+        const ping = !this.session?.open || e.device === 'phone pad' ? null : id === this.myId ? this.session.ping : this.peerPing.get(id) ?? null;
+        out.push({ name: e.name, color: h.ui.a, hero: h.name, device: e.device, mine: id === this.myId, host: id === (this.session?.leader ?? this.myId), owner: id, slot: e.slot, heroIdx: HEROES.indexOf(h), ping });
       }
     }
     return out;
@@ -798,6 +939,7 @@ export class Game {
     this.refreshLocalPlayers();
     this.announceRoster();
     if (this.isLeader && this.phase !== 'lobby') this.netSend({ t: 'phase', phase: this.phase });
+    this.askToRejoin();
   }
 
   onSessionMessage(from: number, m: any) {
@@ -805,6 +947,7 @@ export class Game {
       case 'roster':
         this.rosters.set(from, m.players);
         if (from === this.session?.leader && typeof m.map === 'string' && m.map in MAPS) this.leaderMap = m.map;
+        if (from === this.session?.leader && typeof m.bots === 'boolean') this.leaderBots = m.bots;
         this.onLobbyChange();
         break;
       case 'map':
@@ -866,9 +1009,20 @@ export class Game {
         if (this.isLeader) this.startRace();
         break;
       case 'phase':
+        if (from === this.session?.leader && typeof m.phase === 'string') this.leaderPhase = m.phase;
         // the leader said GO: don't keep counting on a slower screen
         if (m.phase === 'race' && this.phase === 'countdown' && from === this.session?.leader) this.countT = Math.min(this.countT, 0.6);
-        if (m.phase === 'race' && this.phase === 'lobby') this.hud.toast('Race in progress — you\'ll join the next one', 'info');
+        if (m.phase === 'race' && this.phase === 'lobby' && from === this.session?.leader) this.askToRejoin(true);
+        break;
+      case 'png':
+        if (typeof m.ms === 'number' && m.ms >= 0 && m.ms < 10000) this.peerPing.set(from, Math.round(m.ms));
+        break;
+      case 'sync?':
+        // a screen that dropped out (network, reload, phone app switch) wants back into this race
+        if ((this.phase === 'race' || this.phase === 'countdown') && (this.isLeader || from === this.session?.leader)) this.sendSync(from);
+        break;
+      case 'sync':
+        this.applySync(m);
         break;
     }
   }
@@ -884,7 +1038,7 @@ export class Game {
   private composeSpec(): RaceSpec {
     const humans = this.lobbyPlayers();
     const cars: RaceSpecCar[] = [];
-    const aiCount = Math.max(0, MIN_FIELD - humans.length);
+    const aiCount = this.ranked || !this.bots ? 0 : Math.max(0, MIN_FIELD - humans.length);
     // AI drive the heroes nobody picked (shuffled), and start at the front: overtaking is the fun part
     const taken = new Set(humans.map((h) => h.heroIdx));
     const free = HEROES.map((_, i) => i).filter((i) => !taken.has(i)).sort(() => Math.random() - 0.5);
@@ -1006,7 +1160,8 @@ export class Game {
       // a phone picks its own driver
       const lp = this.lpFor(src);
       if (!lp) return;
-      lp.hero = (lp.hero + (a === 'heroNext' ? 1 : -1) + HEROES.length) % HEROES.length;
+      const dir = a === 'heroNext' ? 1 : -1;
+      lp.hero = this.nextOwned(lp.hero + dir, dir); // phones cycle through the drivers this screen owns
       lp.heroPicked = true;
       this.announceRoster();
       this.onLobbyChange();
@@ -1035,6 +1190,98 @@ export class Game {
     }
   }
 
+  // -------------------------------------------------------------------------
+  // Rejoining a race in progress (dropped connection, reload, phone switched apps)
+  // -------------------------------------------------------------------------
+
+  /** Other screens' pings (they share theirs every few seconds). */
+  private peerPing = new Map<number, number>();
+  private pingT = 0;
+  /** Show my ping at the top and share it; refresh the lobby list so everyone's shows. */
+  private tickPing(dt: number) {
+    this.pingT -= dt;
+    if (this.pingT > 0) return;
+    this.pingT = 2;
+    // still out of a race the host is running (a lost reply, a slow reconnect): keep asking
+    if (this.phase === 'lobby' && !this.isLeader && this.leaderPhase === 'race') this.askToRejoin(true);
+    const ms = this.session?.ping ?? null;
+    const others = !!this.session?.open && this.session.members.some((x) => x.online && x.id !== this.myId && x.kind === 'display');
+    this.hud.setPing(others ? ms : null);
+    if (others && ms !== null) this.netSend({ t: 'png', ms });
+    if (this.phase === 'lobby' && others) this.onLobbyChange();
+  }
+
+  private syncAskT = 0;
+  /** What the host last said it was doing. */
+  private leaderPhase = 'lobby';
+  private toldWaiting = false;
+  /** Back in the lobby while the others race: ask for the race (the clock needs a moment to sync first). */
+  private askToRejoin(racing = false) {
+    if (!this.session?.open || this.phase !== 'lobby' || this.isLeader && !racing) return;
+    const now = performance.now();
+    if (now - this.syncAskT < 1800) return;
+    this.syncAskT = now;
+    window.setTimeout(() => { if (this.phase === 'lobby') this.netSend({ t: 'sync?' }); }, 900);
+  }
+
+  /** Everything a returning screen needs to drop straight back into the race. */
+  private sendSync(to: number) {
+    if (!this.spec) return;
+    // the race as this screen sees it: every car where it is, plus the lap-check state of each
+    const cars = this.cars.map((c) => c.snapshot());
+    const race = this.cars.map((c) => [c.id, c.sector, c.nextSector, Math.round(c.score), c.finished ? 1 : 0]);
+    this.session?.send({ t: 'sync', spec: this.spec, time: this.raceTime, phase: this.phase, cars, race }, to);
+  }
+
+  private applySync(m: any) {
+    if (this.phase !== 'lobby' || this.travelling || !m?.spec || !Array.isArray(m.cars)) return;
+    const spec = m.spec as RaceSpec;
+    const mine = spec.cars.some((c) => c.owner === this.myId);
+    if (!mine) {
+      // not in this race (joined after it started): wait for the next one
+      if (!this.toldWaiting) { this.toldWaiting = true; this.hud.toast('Race in progress — you\'ll join the next one', 'info'); }
+      return;
+    }
+    if (spec.map && spec.map !== MAP.id) { this.applyStart(spec); return; } // travels to the host's map
+    this.applyStart(spec);
+    if ((this.phase as Phase) !== 'countdown') return; // applyStart may have sent us travelling instead
+    if (m.phase === 'race') {
+      // straight into the running race: no lights, no launch boost
+      const now = this.sharedNow();
+      this.goAt = spec.goAt ?? null;
+      this.raceTime = now !== null && this.goAt !== null ? Math.max(0, (now - this.goAt) / 1000) : Number(m.time) || 0;
+      this.countT = 0;
+      this.decor.startLights.forEach((l) => (l.emissiveIntensity = 0));
+      this.setPhase('race');
+      this.hud.showTouch(this.isTouch && this.locals.some((l) => l.source.type === 'local'));
+    }
+    const t = this.world.track;
+    for (const a of m.cars) {
+      const { id, s } = Car.parseSnapshot(a);
+      const car = this.carById.get(id);
+      if (!car) continue;
+      if (!car.local) { car.net = s; continue; }
+      // my own car: back exactly where everyone else last saw it
+      car.pos.set(s.x, s.y, s.z);
+      car.vel.set(s.vx, 0, s.vz);
+      car.vy = s.vy;
+      car.yaw = s.yaw;
+      car.lap = s.lap;
+      car.idx = car.lastGoodIdx = s.idx;
+      car.progress = car.lap + car.idx / t.N;
+      car.finished = s.finished;
+      car.finishTime = s.finishTime;
+      car.heat = s.heat; car.water = s.water; car.spice = s.spice;
+      car.wormImmune = Math.max(car.wormImmune, 3); // a moment to get your bearings
+    }
+    for (const r of Array.isArray(m.race) ? m.race : []) {
+      const car = this.carById.get(r[0]);
+      if (!car?.local) continue;
+      car.sector = r[1]; car.nextSector = r[2]; car.score = r[3];
+    }
+    this.hud.toast('Back in the race', 'good');
+  }
+
   startRace() {
     if (!this.isLeader || this.session?.joining) return;
     const spec = this.composeSpec();
@@ -1056,6 +1303,7 @@ export class Game {
     if (this.selecting) this.closeSelect(true); // the host started: race with whoever is highlighted
     this.phase = 'lobby'; // allow re-layout
     this.refreshLocalPlayers();
+    this.trialsOnStart();
     this.applySpec(spec);
     this.worm.forceIdle();
     this.worm.cooldown = 12;
@@ -1075,6 +1323,7 @@ export class Game {
     this.lastCount = -1;
     this.resultsShown = false;
     this.resultsFinal = false;
+    this.toldWaiting = false;
     this.paused = false;
     this.setPhase('countdown');
     if (!this.isTouch && (!this.sfx.ctx || this.sfx.ctx.state !== 'running')) this.hud.soundHint(true);
@@ -1092,6 +1341,7 @@ export class Game {
   }
 
   backToLobby() {
+    this.trialsOnEnd(); // left mid-race: the trial is spent
     this.phase = 'lobby';
     this.onPhase('lobby');
     this.hud.hideResults();
@@ -1146,7 +1396,7 @@ export class Game {
       name: c.style.name, color: c.hero.ui.b,
       time: f ?? (final ? t : null),
       estimate: f === null && final && t !== null,
-      mine: mine.has(c), score: mine.has(c) ? c.score + (final ? PLACE_POINTS[k] ?? 0 : 0) : null,
+      mine: mine.has(c), score: Math.round(c.score + (final ? PLACE_POINTS[k] ?? 0 : 0)), // everyone's, not just mine
       racing: f === null && !final,
       lap: `LAP ${Math.max(1, Math.min(LAPS, c.lap))}/${LAPS}`,
     }));
@@ -1249,6 +1499,24 @@ export class Game {
     this.hud.showHud(false);
     this.hud.clearEffects();
     this.showResults(true);
+    this.reportRace();
+    this.trialsOnEnd();
+  }
+
+  /** Hand the account holder's result to main.ts (the screen's own player; phones aren't the account). */
+  private reportRace() {
+    const lp = this.locals[0], car = lp?.car;
+    if (!lp || !car || lp.source.type !== 'local' || !this.spec) return;
+    const order = this.finalOrder();
+    const place = order.indexOf(car) + 1;
+    if (place < 1) return;
+    const fin = this.endFin.get(car);
+    const room = this.session?.open ? this.session.room : 'solo';
+    this.onRaceEnd({
+      raceKey: `${room}:${this.spec.seed}`, map: MAP.id, hero: car.hero.id, place, field: this.cars.length,
+      humans: this.cars.filter((c) => c.human).length, timeMs: typeof fin === 'number' ? Math.round(fin * 1000) : null,
+      laps: this.spec.laps, score: Math.max(0, Math.round(car.score + (PLACE_POINTS[place - 1] ?? 0))), ranked: this.ranked, room, // as the results screen shows it
+    });
   }
 
   private isStale(c: Car) {
@@ -2310,7 +2578,7 @@ export class Game {
     if (this.phase === 'race') {
       const huntable = (c: Car) => !c.finished && c.koT <= 0 && c.shield <= 0 && c.wormImmune <= 0 && !this.isStale(c);
       // whoever is in front is the worm's favourite: it notices them sooner and goes after them first
-      const front = this.ranked().find((c) => !c.finished && !this.isStale(c));
+      const front = this.rankedCars().find((c) => !c.finished && !this.isStale(c));
       const candidates = this.cars
         .filter((c) => huntable(c) && (c.heat >= 100 || (c === front && c.heat >= 65)))
         .sort((a, b) => Number(b === front) - Number(a === front) || Number(b.human) - Number(a.human));
@@ -2457,6 +2725,8 @@ export class Game {
 
   private update(dt: number, clockDt = dt) {
     this.followLeaderMap();
+    this.rankedLobby(clockDt);
+    this.tickPing(clockDt);
     if (!this.paused) {
       this.time += dt;
       if (this.phase === 'countdown') this.tickCountdown(clockDt);
@@ -2808,12 +3078,12 @@ export class Game {
     r.setScissorTest(false);
   }
 
-  private ranked() { return this.finalOrder(); }
+  private rankedCars() { return this.finalOrder(); }
 
   /** Per-player readout (also streamed to that player's phone). */
   playerState(lp: LocalPlayer) {
     const car = lp.car;
-    const ranked = this.ranked();
+    const ranked = this.rankedCars();
     return {
       pos: car ? ranked.indexOf(car) + 1 : 0, total: this.cars.length,
       lap: car ? Math.max(1, Math.min(car.lap, LAPS)) : 1, laps: LAPS, time: this.raceTime,

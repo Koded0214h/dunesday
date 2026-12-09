@@ -1,20 +1,32 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Plugin, Connect } from 'vite';
 import { openDb, type DB } from './db.ts';
+import { createRelay } from './relay.ts';
 import { validateCredentials, register, login, createSession, userForSession, endSession, pruneSessions, Limiter, SESSION_DAYS, type User } from './auth.ts';
+import { Bachs, BachsError } from './bachs.ts';
+import { unlocksOf, startHeroCheckout, confirmOrder, confirmByCheckout, handleWebhook, recentOrders, parseMatch, recordMatch, mayRace, profileOf, leaderboard, StoreError } from './store.ts';
+import { HERO_TIER, TIER_PRICE, CURRENCY, isHeroId } from '../src/shared/catalog.ts';
 
 /**
- * Accounts and sessions under /api:
+ * Accounts, driver unlocks and match history under /api:
  *   POST /api/auth/register | /api/auth/login | /api/auth/logout
- *   GET  /api/me                  → signed-in user
- * (Power-ups are the heroes' own abilities now, charged during a race — nothing to store.)
+ *   GET  /api/me                  → signed-in user + the drivers they've unlocked
+ *   GET  /api/catalog             → driver tiers and prices; whether payments are on
+ *   POST /api/heroes/checkout     → { orderId, checkoutUrl } for a locked driver (signed in)
+ *   POST /api/heroes/confirm      → asks Bachs whether that order is paid; unlocks once
+ *   GET  /api/heroes/orders       → recent orders
+ *   POST /api/pay/webhook         → Bachs webhooks (signed)
+ *   POST /api/matches             → log a finished race for the signed-in player
+ *   GET  /api/profile             → stats, best times, recent races, ranked rating
+ *   GET  /api/leaderboard         → ranked 1v1 ratings + fastest ranked times (no bots, ever)
  */
-export interface ApiEnv { DUNESDAY_DB?: string }
+export interface ApiEnv { APP_URL?: string; DUNESDAY_DB?: string; BACHS_SECRET_KEY?: string; BACHS_WEBHOOK_SECRET?: string; BACHS_API_BASE?: string }
 
 const COOKIE = 'dd_sid';
 const JSON_LIMIT = 16 * 1024;
+const WEBHOOK_LIMIT = 512 * 1024;
 
-class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
+class HttpError extends Error { readonly status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
 
 function send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string | string[]> = {}) {
   res.statusCode = status;
@@ -74,15 +86,25 @@ const ip = (req: IncomingMessage) => req.socket.remoteAddress ?? '?';
 export function createApi(env: ApiEnv) {
   const db: DB = openDb(env.DUNESDAY_DB || 'data/dunesday.db');
   pruneSessions(db);
+  const bachs = env.BACHS_SECRET_KEY
+    ? new Bachs({ secretKey: env.BACHS_SECRET_KEY, webhookSecret: env.BACHS_WEBHOOK_SECRET, baseUrl: env.BACHS_API_BASE })
+    : null;
+  const appUrl = env.APP_URL && /^https:\/\//.test(env.APP_URL) ? env.APP_URL.replace(/\/$/, '') : undefined;
   const ipLimit = new Limiter(30, 600); // sign-in/up attempts per address per 10 min
   const nameLimit = new Limiter(8, 900); // failed sign-ins per username per 15 min
+  const buyLimit = new Limiter(20, 600); // checkouts per account per 10 min
+  const matchLimit = new Limiter(60, 3600); // logged races per account per hour
 
-  const me = (u: User) => ({ user: { id: u.id, username: u.username } });
+  const me = (u: User) => ({ user: { id: u.id, username: u.username }, unlocks: unlocksOf(db, u.id) });
+  /** Set by the relay: who this account was matched against in a ranked session (null = not in one). */
+  let rankedOpponent: (room: string, userId: number) => number | null = () => null;
 
   async function route(req: IncomingMessage, res: ServerResponse, path: string) {
     const method = req.method ?? 'GET';
     const user = userForSession(db, cookies(req)[COOKIE]);
-    if (method === 'POST' && !sameOrigin(req)) throw new HttpError(403, 'Cross-site request');
+    const needUser = () => { if (!user) throw new HttpError(401, 'Sign in first'); return user; };
+    const needPay = () => { if (!bachs) throw new HttpError(503, 'Payments are not set up on this server yet'); return bachs; };
+    if (method === 'POST' && path !== '/pay/webhook' && !sameOrigin(req)) throw new HttpError(403, 'Cross-site request');
 
     if (method === 'POST' && (path === '/auth/register' || path === '/auth/login')) {
       if (!ipLimit.take(ip(req))) throw new HttpError(429, 'Too many attempts — try again in a few minutes');
@@ -109,7 +131,57 @@ export function createApi(env: ApiEnv) {
       endSession(db, cookies(req)[COOKIE]);
       return send(res, 200, { ok: true }, { 'Set-Cookie': sessionCookie(req, '', 0) });
     }
-    if (method === 'GET' && path === '/me') return send(res, 200, user ? me(user) : { user: null });
+    if (method === 'GET' && path === '/me') return send(res, 200, user ? me(user) : { user: null, unlocks: [] });
+
+    if (method === 'GET' && path === '/catalog') {
+      return send(res, 200, { tiers: HERO_TIER, prices: TIER_PRICE, currency: CURRENCY, payments: !!bachs, sandbox: bachs?.sandbox ?? null });
+    }
+    if (method === 'POST' && path === '/heroes/checkout') {
+      const u = needUser();
+      const b = needPay();
+      if (!buyLimit.take(String(u.id))) throw new HttpError(429, 'Too many checkouts — wait a few minutes');
+      const { hero } = await readJson(req);
+      if (!isHeroId(hero)) throw new HttpError(400, 'Unknown driver');
+      return send(res, 200, await startHeroCheckout(db, b, u, hero, appUrl));
+    }
+    if (method === 'POST' && path === '/heroes/confirm') {
+      const u = needUser();
+      const b = needPay();
+      const { orderId, checkoutId } = await readJson(req);
+      let r;
+      if (typeof checkoutId === 'string' && checkoutId.length < 100) r = await confirmByCheckout(db, b, u.id, checkoutId);
+      else if (typeof orderId === 'string' && orderId.length < 100) r = await confirmOrder(db, b, u.id, orderId);
+      else throw new HttpError(400, 'orderId required');
+      return send(res, 200, { ...r, unlocks: unlocksOf(db, u.id) });
+    }
+    if (method === 'GET' && path === '/heroes/orders') return send(res, 200, { orders: recentOrders(db, needUser().id) });
+    if (method === 'POST' && path === '/pay/webhook') {
+      const b = needPay();
+      const raw = await readRaw(req, WEBHOOK_LIMIT);
+      let ev;
+      try { ev = b.verifyWebhook(raw, req.headers); } catch (e) {
+        console.warn('[pay] rejected webhook:', (e as Error).message);
+        throw new HttpError(400, 'Bad signature'); // 4xx: Bachs won't retry a bad signature
+      }
+      const outcome = handleWebhook(db, ev); // throws → 500 → Bachs retries
+      console.log(`[pay] webhook ${ev.type} ${ev.id}: ${outcome}`);
+      return send(res, 200, { received: true });
+    }
+
+    if (method === 'POST' && path === '/matches') {
+      const u = needUser();
+      if (!matchLimit.take(String(u.id))) throw new HttpError(429, 'Too many races logged — slow down');
+      const body = await readJson(req);
+      const m = parseMatch(body);
+      if (!m) throw new HttpError(400, 'Bad race result');
+      // ranked: the relay vouches for who was in the session; the race key must belong to it
+      const room = (body.ranked as { room?: unknown } | undefined)?.room;
+      // ranked counts only with a driver this account owns (trials and edited clients race for fun, not rating)
+      const opp = typeof room === 'string' && m.raceKey.startsWith(`${room}:`) && mayRace(db, u.id, m.hero) ? rankedOpponent(room, u.id) : null;
+      return send(res, 200, recordMatch(db, u.id, m, opp));
+    }
+    if (method === 'GET' && path === '/leaderboard') return send(res, 200, leaderboard(db));
+    if (method === 'GET' && path === '/profile') return send(res, 200, profileOf(db, needUser().id));
 
     throw new HttpError(404, 'Not found');
   }
@@ -119,22 +191,47 @@ export function createApi(env: ApiEnv) {
     // the relay owns /api/lan and /api/rooms
     if (path.startsWith('/lan') || path.startsWith('/rooms')) return next();
     route(req, res, path).catch((e) => {
-      if (e instanceof HttpError) return send(res, e.status, { error: e.message });
+      if (e instanceof HttpError || e instanceof StoreError) return send(res, e.status, { error: e.message });
+      if (e instanceof BachsError) {
+        console.error(`[pay] Bachs ${e.status} ${e.code}: ${e.message} (request ${e.requestId ?? '-'})`);
+        return send(res, 502, { error: 'The payment service had a problem — please try again' });
+      }
       console.error('[api]', e);
       return send(res, 500, { error: 'Server error' });
     });
   };
-  return { handler, db };
+  /** The signed-in account of a request (the relay reads it from the WebSocket upgrade). */
+  const whoIs = (req: IncomingMessage) => userForSession(db, cookies(req)[COOKIE]);
+  const setRankedLookup = (f: typeof rankedOpponent) => { rankedOpponent = f; };
+  return { handler, db, payments: bachs, whoIs, setRankedLookup };
 }
 
-export function apiPlugin(env: ApiEnv): Plugin {
-  let api: ReturnType<typeof createApi> | null = null;
-  const get = () => (api ??= createApi(env));
+/** The API and the relay share one process: the relay asks the API who's signed in, the API asks the relay who played whom. */
+export function serverPlugin(env: ApiEnv): Plugin {
+  let app: { api: ReturnType<typeof createApi>; relay: ReturnType<typeof createRelay> } | null = null;
+  const get = () => app ??= wire(env);
   return {
-    name: 'dunesday-api',
+    name: 'dunesday-server',
     configureServer(server) {
-      server.middlewares.use('/api', get().handler);
+      const { api, relay } = get();
+      server.middlewares.use('/api/lan', relay.lanHandler);
+      server.middlewares.use('/api/rooms', relay.roomsHandler);
+      server.middlewares.use('/api', api.handler);
+      relay.attach(server.httpServer as never);
+      console.log(api.payments ? `[pay] Bachs ${api.payments.sandbox ? 'sandbox' : 'LIVE'} · ${api.payments.baseUrl}` : '[pay] BACHS_SECRET_KEY not set — driver unlocks are off');
     },
-    configurePreviewServer(server) { server.middlewares.use('/api', get().handler); },
+    configurePreviewServer(server) {
+      const { api, relay } = get();
+      server.middlewares.use('/api/lan', relay.lanHandler);
+      server.middlewares.use('/api', api.handler);
+      relay.attach(server.httpServer as never);
+    },
   };
+}
+
+export function wire(env: ApiEnv) {
+  const api = createApi(env);
+  const relay = createRelay({ whoIs: api.whoIs });
+  api.setRankedLookup(relay.rankedOpponent);
+  return { api, relay };
 }

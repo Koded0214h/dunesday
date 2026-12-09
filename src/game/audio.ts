@@ -9,9 +9,34 @@ const VOWELS: Record<Vowel, [number, number, number][]> = {
 /** Overall volume. */
 const MASTER = 0.75;
 
+/** The music file is mastered loud; this sits it above the engine at default settings. */
+const MUSIC_GAIN = 1.3;
+
+/** The player's mix (0..1 each), saved on this device. */
+export interface AudioMix { master: number; music: number; engine: number; effects: number }
+const MIX_KEY = 'dunesday-audio-v2'; // v2: music louder, engine quieter by default
+const DEFAULT_MIX: AudioMix = { master: 1, music: 0.9, engine: 0.6, effects: 0.85 };
+function loadMix(): AudioMix {
+  try {
+    const m = JSON.parse(localStorage.getItem(MIX_KEY) ?? '{}') as Partial<AudioMix>;
+    const out = { ...DEFAULT_MIX };
+    for (const k of Object.keys(out) as (keyof AudioMix)[]) if (typeof m[k] === 'number' && m[k]! >= 0 && m[k]! <= 1) out[k] = m[k]!;
+    return out;
+  } catch { return { ...DEFAULT_MIX }; }
+}
+
 export class Sfx {
   ctx: AudioContext | null = null;
+  /** Everything ends here: master volume (and mute). */
+  private out!: GainNode;
+  /** Effects bus (hits, powers, worm, blips, clips). Named `master` from before the mixer. */
   private master!: GainNode;
+  /** Car engine, wind and ground rumble. */
+  private engineBus!: GainNode;
+  private musicBus!: GainNode;
+  private music: AudioBufferSourceNode | null = null;
+  private musicWanted = true;
+  mix: AudioMix = loadMix();
   private engOsc!: OscillatorNode;
   private engOsc2!: OscillatorNode;
   private engGain!: GainNode;
@@ -25,9 +50,16 @@ export class Sfx {
     if (this.ctx) { void this.ctx.resume(); return; }
     const ctx = new AudioContext();
     this.ctx = ctx;
+    this.out = ctx.createGain();
+    this.out.connect(ctx.destination);
     this.master = ctx.createGain();
-    this.master.gain.value = MASTER;
-    this.master.connect(ctx.destination);
+    this.master.connect(this.out);
+    this.engineBus = ctx.createGain();
+    this.engineBus.connect(this.out);
+    this.musicBus = ctx.createGain();
+    this.musicBus.connect(this.out);
+    this.applyMix();
+    void this.startMusic();
     void this.load('knockout', '/sfx/knockout.m4a');
     void this.loadRideTrack(); // optional: your own track replaces the synthesised one
 
@@ -44,7 +76,7 @@ export class Sfx {
     this.engOsc2.detune.value = 702; // a fifth up: gives laptop/phone speakers something they can actually play
     this.engOsc.connect(this.engFilter);
     this.engOsc2.connect(this.engFilter);
-    this.engFilter.connect(this.engGain).connect(this.master);
+    this.engFilter.connect(this.engGain).connect(this.engineBus);
     this.engOsc.start();
     this.engOsc2.start();
 
@@ -58,7 +90,7 @@ export class Sfx {
     rumble.buffer = noise; rumble.loop = true;
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 90;
     this.rumbleGain = ctx.createGain(); this.rumbleGain.gain.value = 0;
-    rumble.connect(lp).connect(this.rumbleGain).connect(this.master);
+    rumble.connect(lp).connect(this.rumbleGain).connect(this.engineBus);
     rumble.start();
 
     // Wind
@@ -66,11 +98,45 @@ export class Sfx {
     wind.buffer = noise; wind.loop = true; wind.playbackRate.value = 1.7;
     this.windFilter = ctx.createBiquadFilter(); this.windFilter.type = 'bandpass'; this.windFilter.frequency.value = 800; this.windFilter.Q.value = 0.6;
     this.windGain = ctx.createGain(); this.windGain.gain.value = 0.05;
-    wind.connect(this.windFilter).connect(this.windGain).connect(this.master);
+    wind.connect(this.windFilter).connect(this.windGain).connect(this.engineBus);
     wind.start();
   }
 
-  setMuted(m: boolean) { this.muted = m; if (this.master) this.master.gain.value = m ? 0 : MASTER; }
+  setMuted(m: boolean) { this.muted = m; this.applyMix(); }
+
+  /** Change one channel (0..1); saved for next time. */
+  setMix(k: keyof AudioMix, v: number) {
+    this.mix[k] = Math.max(0, Math.min(1, v));
+    try { localStorage.setItem(MIX_KEY, JSON.stringify(this.mix)); } catch { /* private mode */ }
+    if (k === 'master' && v > 0 && this.muted) this.muted = false; // dragging the master up un-mutes
+    this.applyMix();
+  }
+
+  private applyMix() {
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    // perceptual curve: the slider's middle sounds like half as loud
+    const c = (v: number) => v * v;
+    this.out.gain.setTargetAtTime(this.muted ? 0 : MASTER * c(this.mix.master), t, 0.03);
+    this.master.gain.setTargetAtTime(c(this.mix.effects), t, 0.03);
+    this.engineBus.gain.setTargetAtTime(c(this.mix.engine), t, 0.03);
+    this.musicBus.gain.setTargetAtTime(MUSIC_GAIN * c(this.mix.music), t, 0.03);
+  }
+
+  /** Background music: loops under everything, rides included. */
+  private async startMusic() {
+    if (!this.ctx || this.music || !this.musicWanted) return;
+    if (!this.clips.has('music') && !(await this.load('music', '/sfx/music.m4a'))) return;
+    const b = this.clips.get('music');
+    if (!b || this.music || !this.ctx) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = b;
+    src.loop = true;
+    src.connect(this.musicBus);
+    src.start();
+    this.music = src;
+  }
+
 
   /** @param vol  0..1, e.g. quieter for the lobby's attract race */
   engine(speed: number, boosting: boolean, on: boolean, vol = 1) {

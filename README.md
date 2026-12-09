@@ -160,6 +160,29 @@ reloads into it, keeping its seat and its phones). Each screen remembers the las
   Rock sections (straight, graveyard, canyon, ruins) are marked as SAFE GROUND when you enter them.
 - Drift (hold while turning) charges a mini-turbo. Clean landings give a small boost.
 
+## Accounts, drivers and ranked play
+
+- **Accounts** (SIGN IN in the lobby) keep your name, unlocked drivers and race history. Click your name for your **profile**: last match, wins, podiums, best times per map, ranked rating, and which drivers you own.
+- **Drivers** come in three tiers (`src/shared/catalog.ts`, the one place prices live):
+  - **Starter**, free: Captain Valor, Black Viper, Hawkshot, Little Viper, Agent Valor, Red Guardsman.
+  - **Elite**, ₦500: Iron Maverick, Thorvald, Winter Wolf, Maskmaster.
+  - **Legendary**, ₦1,000: The Bulk, Glitch, Sentinel. These are the strongest kits.
+  Unlocking is a one-time payment per account through Bachs, and needs an account. Everyone racing on your screen can use your drivers. AI drivers use the whole roster.
+- **Bots**: the host can switch them off (BOTS: ON/OFF) for a people-only party race.
+- **Ranked 1v1** (signed in): the server pairs you with another queued player in a private session. There are no bots, no phone controllers, and nobody else can join. The race starts on its own. A result counts toward the rating (Elo) and the **leaderboard** only when both screens report the same race with opposite results. Bot races and party races never reach the leaderboard.
+
+## Production
+
+```bash
+npm ci && npm run build
+cp .env.example .env     # Bachs keys, APP_URL, DB path
+npm start                # node server/prod.ts → http://0.0.0.0:8080
+```
+
+One Node process (23.6 or newer; it runs the TypeScript directly) serves the built game, the API and the WebSocket relay. Put HTTPS in front of it: Cloudflare Tunnel, Caddy, nginx or a load balancer, because phones need HTTPS for tilt and install. Or set `TLS_CERT`/`TLS_KEY`. Keep `data/` on a persistent disk (SQLite). Run one instance only: sessions live in memory. `GET /healthz` reports rooms and sockets. Bachs webhooks go to `https://YOUR-DOMAIN/api/pay/webhook`.
+
+`npm run build && npm run test:server` runs the backend test suite against a real server and a fake Bachs. It covers payments (including racing confirms against webhooks), unlock-once, matches, ranked verification, relay edge cases, a message flood and 300 connections.
+
 ## Graphics and phones
 - **AUTO** picks a tier from the device and adjusts render resolution to hold ~60 fps (GRAPHICS in the lobby cycles AUTO/LOW/MID/HIGH).
 - Phones render at 1.5× (low) to 2× (mid) their CSS pixels, so the image is sharp on dense screens. Auto mode backs off if the frame rate drops.

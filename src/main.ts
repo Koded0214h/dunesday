@@ -3,12 +3,13 @@ import QRCode from 'qrcode';
 import { buzz } from './haptics';
 import * as THREE from 'three';
 import { Game, MAX_LOCAL, type LocalPlayer } from './game/game';
+import { HEROES } from './game/heroes';
 import { Session, lanHosts } from './net';
 import { Account } from './account';
 import { registerSW, install, installHelp, installOffered, onInstallChange, isStandalone, toggleFullscreen, enterFullscreen, canFullscreen } from './pwa';
 
 // Collect runtime errors in the page (handy for headless debugging: ?debug)
-if (new URLSearchParams(location.search).has('debug')) {
+if (import.meta.env.DEV && new URLSearchParams(location.search).has('debug')) {
   const pre = document.createElement('pre');
   pre.id = 'errors';
   pre.style.display = 'none';
@@ -78,9 +79,37 @@ if (game.isTouch) {
 }
 
 // ---- Account -----------------------------------------------------------------
-const account = new Account(ui.querySelector('.menu') as HTMLElement);
+const account = new Account(hud.accountMount);
 account.toast = (text, kind) => hud.toast(text, kind);
-account.onChange = (me) => { if (me.user) game.setName(me.user.username); };
+account.onChange = (me) => {
+  if (me.user) game.setName(me.user.username);
+  game.setUnlocks(me.unlocks, !!me.user);
+};
+account.onUnlocked = (heroId) => game.heroBought(heroId);
+game.onBuyHero = (i) => account.unlockHero(HEROES[i].id);
+game.onRaceEnd = (r) => account.recordMatch({ ...r, ranked: r.ranked ? { room: r.room, opponent: '' } : undefined });
+
+// ---- Ranked 1v1 ---------------------------------------------------------------
+// The server pairs two signed-in players in a session of their own: one player per screen, no bots.
+let queued = false;
+function joinRanked() {
+  if (!account.signedIn) {
+    account.openAuth('login', 'Ranked 1v1 needs an account: wins and ratings are saved to it and shown on the leaderboard.', joinRanked);
+    return;
+  }
+  queued = true;
+  session.queue();
+  refreshLobby();
+}
+function leaveRanked() {
+  queued = false;
+  if (game.phase === 'results') game.backToLobby();
+  session.switchRoom('');
+  refreshLobby();
+}
+hud.onRankedButtons(joinRanked, leaveRanked);
+hud.leaveRankedButton.addEventListener('click', leaveRanked);
+hud.onBotsButton(() => { if (game.isLeader) { game.setBots(!game.bots); refreshLobby(); } });
 
 let hosts: string[] = [];
 let hostIdx = 0;
@@ -109,10 +138,23 @@ async function refreshPairing() {
     : `${location.protocol}//${host}/?join=${session.room}`;
   const qr = await QRCode.toDataURL(url, { margin: 1, width: 300, color: { dark: '#1d130c', light: '#ffffff' } });
   hud.setPairing(session.room, url, qr, hosts.length > 1);
+  // results screen: always the "join this session" link (the lobby's may be the phone-controller one)
+  const joinUrl = `${location.protocol}//${host}/?join=${session.room}`;
+  hud.setResultsJoin(session.room, joinUrl, joinUrl === url ? qr : await QRCode.toDataURL(joinUrl, { margin: 1, width: 300, color: { dark: '#1d130c', light: '#ffffff' } }));
 }
 
 function refreshLobby() {
-  hud.setLobby(game.lobbyPlayers(), game.isLeader, session.open);
+  const players = game.lobbyPlayers();
+  hud.setLobby(players, game.isLeader, session.open);
+  hud.setBots(game.botsShown, game.isLeader);
+  const ranked = game.ranked || queued;
+  if (ranked) {
+    const opp = players.find((p) => !p.mine);
+    hud.setRanked(opp
+      ? { on: true, title: `VS ${opp.name.toUpperCase()}`, sub: 'Match found — the race starts in a moment', leave: 'LEAVE' }
+      : { on: true, title: 'FINDING AN OPPONENT', sub: session.open ? `Waiting for another signed-in racer · session ${session.room}` : 'Connecting…', leave: 'CANCEL' });
+  } else hud.setRanked({ on: false });
+  hud.setRankedResults(game.ranked);
   syncPhoneMode();
 }
 game.onLobbyChange = refreshLobby;
@@ -126,6 +168,7 @@ game.onPadBound = (lp, padId) => {
 };
 session
   .on('welcome', () => {
+    queued = false;
     if (joinCode) history.replaceState(null, '', location.pathname); // don't re-join on reload
     refreshPairing();
     game.onSessionMembers();
@@ -163,7 +206,28 @@ session
     }
     game.onSessionMessage(from, m);
   })
-  .on('status', (s, detail) => {
+  .on('status', (s, detail, code) => {
+    if (s === 'error' && code === 'noroom') {
+      // a mistyped or finished game: say so, and carry on in a game of our own
+      if (joinCode) history.replaceState(null, '', location.pathname);
+      hud.toast(`${detail ?? 'No game with that code'} — check the code with the host`, 'bad');
+      // back to the game we were in (same device token → same seat, phones still attached), else a new one
+      const back = session.prevRoom;
+      session.prevRoom = '';
+      if (back) session.rejoin(back);
+      else session.switchRoom('');
+      return;
+    }
+    if (s === 'error' && code === 'signin') {
+      queued = false;
+      account.openAuth('login', 'Sign in to play ranked 1v1.', joinRanked);
+      session.switchRoom('');
+      return;
+    }
+    if (s === 'error' && code === 'replaced') {
+      hud.info('Open somewhere else', 'Dunesday was opened again on this device (another tab or window), so this copy stopped. Close it, or reload to play here instead.');
+      return;
+    }
     if (s === 'error' && detail) hud.toast(detail, 'bad');
     refreshLobby();
   });
@@ -229,8 +293,8 @@ game.renderer.setAnimationLoop((now) => {
   game.frame(dt);
 });
 
-// ---- Debug -----------------------------------------------------------------
-if (params.has('probe')) {
+// ---- Debug (development builds only: a production build has no autopilot, fast-forward or console handle) ----
+if (!import.meta.env.DEV) { /* nothing */ } else if (params.has('probe')) {
   game.autopilot = true;
   setTimeout(async () => {
     game.startRace();
@@ -248,5 +312,5 @@ if (params.has('probe')) {
   }, Number(params.get('delay') || 800));
 }
 
-// Expose for debugging in the console
-Object.assign(window as object, { game, THREE });
+// Expose for debugging in the console — dev server only. Production never puts the game on `window`.
+if (import.meta.env.DEV) Object.assign(window as object, { game, THREE });

@@ -24,6 +24,8 @@ export interface NetState {
   boosting: boolean; drifting: boolean; grounded: boolean; stunned: boolean;
   lap: number; idx: number; finished: boolean; finishTime: number;
   heat: number; water: number; spice: number; at: number;
+  /** Points so far (shown on every screen's results). */
+  score?: number;
   ko: boolean; shield: boolean; immune: boolean; riding: boolean;
 }
 
@@ -450,6 +452,7 @@ export class Car {
     this.heat = n.heat;
     this.water = n.water;
     this.spice = n.spice;
+    if (typeof n.score === 'number') this.score = n.score;
     this.koT = n.ko ? Math.max(this.koT, 0.1) : 0;
     this.shield = n.shield ? Math.max(this.shield, 0.1) : 0;
     this.wormImmune = n.immune ? Math.max(this.wormImmune, 0.3) : 0; // respawn grace on the owner's screen
@@ -463,7 +466,7 @@ export class Car {
     const r = (v: number, p = 100) => Math.round(v * p) / p;
     return [this.id, r(this.pos.x), r(this.pos.y), r(this.pos.z), r(this.vel.x), r(this.vy), r(this.vel.z),
       r(this.yaw, 1000), r(this.yawRate, 1000), r(this.input.steer), flags, this.lap, this.idx,
-      r(this.finishTime, 1000), Math.round(this.heat), Math.round(this.water), Math.round(this.spice)];
+      r(this.finishTime, 1000), Math.round(this.heat), Math.round(this.water), Math.round(this.spice), Math.round(this.score)];
   }
 
   static parseSnapshot(a: (number | string)[]): { id: string; s: NetState } {
@@ -476,6 +479,7 @@ export class Car {
         boosting: !!(f & 1), drifting: !!(f & 2), grounded: !!(f & 4), finished: !!(f & 8), stunned: !!(f & 16), ko: !!(f & 32), shield: !!(f & 64), immune: !!(f & 128), riding: !!(f & 256),
         lap: a[11] as number, idx: a[12] as number, finishTime: a[13] as number,
         heat: a[14] as number, water: a[15] as number, spice: a[16] as number, at: performance.now(),
+        score: typeof a[17] === 'number' ? a[17] : undefined,
       },
     };
   }
