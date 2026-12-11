@@ -47,7 +47,7 @@ const SECURITY_HEADERS: Record<string, string> = {
   'Permissions-Policy': 'accelerometer=(self), gyroscope=(self), camera=(), microphone=(), geolocation=()',
 };
 
-const { api, relay } = wire(process.env);
+const { api, relay } = await wire(process.env);
 
 function serveFile(req: IncomingMessage, res: ServerResponse, path: string) {
   // resolve inside dist/ only: "/../server/.env" must not escape
@@ -100,6 +100,7 @@ const server = tls ? https.createServer(tls, handler) : http.createServer(handle
 relay.attach(server);
 server.listen(PORT, HOST, () => {
   console.log(`[dunesday] ${tls ? 'https' : 'http'}://${HOST}:${PORT}  (serving ${ROOT})`);
+  console.log(`[db] ${api.db.kind === 'postgres' ? 'Postgres (DATABASE_URL)' : `SQLite (${process.env.DUNESDAY_DB || 'data/dunesday.db'})`}${api.cache.shared ? ' · Redis cache (REDIS_URL)' : ' · memory cache'}`);
   if (api.payments) console.log(`[pay] Bachs ${api.payments.sandbox ? 'sandbox' : 'LIVE'}`);
   else console.log('[pay] BACHS_SECRET_KEY not set — hero unlocks are disabled');
 });
@@ -107,7 +108,7 @@ server.listen(PORT, HOST, () => {
 // a clean stop on deploys: finish open requests, close sockets (phones reconnect to the new server)
 const stop = () => {
   console.log('[dunesday] shutting down');
-  server.close(() => process.exit(0));
+  server.close(() => { api.close().finally(() => process.exit(0)); });
   setTimeout(() => process.exit(0), 5000).unref();
 };
 process.on('SIGTERM', stop);

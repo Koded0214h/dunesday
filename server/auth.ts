@@ -1,6 +1,7 @@
 import { randomBytes, scrypt as scryptCb, timingSafeEqual, createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { now, type DB } from './db.ts';
+import type { Cache } from './cache.ts';
 
 const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number, opts: { N: number; r: number; p: number; maxmem: number }) => Promise<Buffer>;
 
@@ -39,19 +40,15 @@ export function validateCredentials(username: unknown, password: unknown): strin
 
 export async function register(db: DB, username: string, password: string): Promise<User | 'taken'> {
   const key = username.toLowerCase();
-  if (db.prepare('SELECT 1 FROM users WHERE username_key = ?').get(key)) return 'taken';
+  if (await db.get('SELECT 1 FROM users WHERE username_key = ?', key)) return 'taken';
   const pass = await hashPassword(password);
-  try {
-    const r = db.prepare('INSERT INTO users (username, username_key, pass, created_at) VALUES (?, ?, ?, ?)').run(username, key, pass, now());
-    return { id: Number(r.lastInsertRowid), username };
-  } catch {
-    return 'taken'; // lost a race with someone registering the same name
-  }
+  // lost a race with someone registering the same name: the UNIQUE key turns it into no row
+  const r = await db.get<{ id: number }>('INSERT INTO users (username, username_key, pass, created_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id', username, key, pass, now());
+  return r ? { id: Number(r.id), username } : 'taken';
 }
 
 export async function login(db: DB, username: string, password: string): Promise<User | null> {
-  const row = db.prepare('SELECT id, username, pass FROM users WHERE username_key = ?').get(username.toLowerCase()) as
-    | { id: number; username: string; pass: string } | undefined;
+  const row = await db.get<{ id: number; username: string; pass: string }>('SELECT id, username, pass FROM users WHERE username_key = ?', username.toLowerCase());
   if (!row) {
     await verifyPassword(password, await (dummyHash ??= hashPassword('not-a-real-password')));
     return null;
@@ -61,43 +58,36 @@ export async function login(db: DB, username: string, password: string): Promise
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
-export function createSession(db: DB, userId: number) {
+export async function createSession(db: DB, userId: number) {
   const token = randomBytes(32).toString('base64url');
   const t = now();
-  db.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(sha(token), userId, t, t + SESSION_DAYS * 86400);
+  await db.run('INSERT INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)', sha(token), userId, t, t + SESSION_DAYS * 86400);
   return token;
 }
 
-export function userForSession(db: DB, token: string | undefined): User | null {
-  if (!token) return null;
-  const row = db.prepare(`SELECT u.id, u.username FROM sessions s JOIN users u ON u.id = s.user_id
-    WHERE s.token_hash = ? AND s.expires_at > ?`).get(sha(token), now()) as User | undefined;
-  return row ? { id: row.id, username: row.username } : null;
+/** How long a looked-up session is trusted from the cache (a logout clears it at once; Redis spreads that to the other servers). */
+const SESSION_CACHE_SEC = 300;
+
+/** Every API call and WebSocket asks this, so it's cached: a database far away is only asked once in a while. */
+export async function userForSession(db: DB, token: string | undefined, cache?: Cache): Promise<User | null> {
+  if (!token || token.length > 100) return null;
+  const key = `sess:${sha(token)}`;
+  const hit = await cache?.get<User & { exp: number }>(key);
+  if (hit && hit.exp > now()) return { id: hit.id, username: hit.username };
+  const row = await db.get<User & { expires_at: number }>(`SELECT u.id, u.username, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
+    WHERE s.token_hash = ? AND s.expires_at > ?`, sha(token), now());
+  if (!row) return null;
+  const user = { id: Number(row.id), username: row.username };
+  await cache?.set(key, { ...user, exp: Number(row.expires_at) }, SESSION_CACHE_SEC);
+  return user;
 }
 
-export function endSession(db: DB, token: string | undefined) {
-  if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha(token));
+export async function endSession(db: DB, token: string | undefined, cache?: Cache) {
+  if (!token) return;
+  await cache?.del(`sess:${sha(token)}`);
+  await db.run('DELETE FROM sessions WHERE token_hash = ?', sha(token));
 }
 
-export function pruneSessions(db: DB) {
-  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now());
-}
-
-/** Very small in-memory limiter for sign-in / sign-up attempts. */
-export class Limiter {
-  private hits = new Map<string, number[]>();
-  private max: number;
-  private windowSec: number;
-  constructor(max: number, windowSec: number) { this.max = max; this.windowSec = windowSec; }
-  /** Record an attempt; false = over the limit. */
-  take(key: string) {
-    const t = Date.now(), from = t - this.windowSec * 1000;
-    const list = (this.hits.get(key) ?? []).filter((x) => x > from);
-    if (list.length >= this.max) { this.hits.set(key, list); return false; }
-    list.push(t);
-    this.hits.set(key, list);
-    if (this.hits.size > 10000) for (const [k, v] of this.hits) if (!v.some((x) => x > from)) this.hits.delete(k);
-    return true;
-  }
-  clear(key: string) { this.hits.delete(key); }
+export async function pruneSessions(db: DB) {
+  await db.run('DELETE FROM sessions WHERE expires_at <= ?', now());
 }

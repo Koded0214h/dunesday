@@ -10,7 +10,9 @@
     "dev:http": "HTTP=1 vite",
     "tunnel": "cloudflared tunnel --url https://localhost:5173 --no-tls-verify",
     "start": "node server/prod.ts",
-    "test:server": "node scripts/backend.test.mjs"
+    "test:server": "node scripts/backend.test.mjs",
+    "test:multi": "node scripts/multiserver.test.mjs",
+    "db:copy": "node scripts/sqlite-to-postgres.mjs"
   },
   "repository": {
     "type": "git",
@@ -25,13 +27,16 @@
   },
   "homepage": "https://github.com/Koded0214h/dunesday#readme",
   "dependencies": {
+    "pg": "^8.23.1",
     "qrcode": "^1.5.4",
+    "redis": "^6.4.0",
     "simplex-noise": "^4.0.3",
     "three": "^0.187.0",
     "ws": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "@types/pg": "^8.23.1",
     "@types/qrcode": "^1.5.6",
     "@types/three": "^0.187.0",
     "@types/ws": "^8.18.2",

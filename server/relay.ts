@@ -59,8 +59,8 @@ interface Room {
   info: Map<number, { name: string; rating: number }>;
 }
 export interface RelayDeps {
-  whoIs?: (req: IncomingMessage) => { id: number; username: string } | null;
-  ratingOf?: (userId: number) => number;
+  whoIs?: (req: IncomingMessage) => Promise<{ id: number; username: string } | null>;
+  ratingOf?: (userId: number) => Promise<number>;
 }
 export const ACCEPT_MS = 12000; // the versus screen's accept window
 const MATCH_TICK_MS = 1000;
@@ -252,7 +252,14 @@ export function createRelay(deps: RelayDeps = {}) {
     ws.close();
   };
 
-  function onConnection(ws: WebSocket, url: URL, req: IncomingMessage) {
+  type Who = { account: { id: number; username: string }; rating: number } | null;
+  async function lookupAccount(req: IncomingMessage): Promise<Who> {
+    const account = (await deps.whoIs?.(req)) ?? null;
+    if (!account) return null;
+    return { account, rating: (await deps.ratingOf?.(account.id).catch(() => 1000)) ?? 1000 };
+  }
+
+  function onConnection(ws: WebSocket, url: URL, req: IncomingMessage, who: Who = null) {
     const rawRole = url.searchParams.get('role');
     if (rawRole !== 'pad' && rawRole !== 'display') {
       // an old cached page from before sessions existed
@@ -268,7 +275,7 @@ export function createRelay(deps: RelayDeps = {}) {
     // ranked matchmaking: join the oldest screen that's waiting (someone else, still connected), or wait
     let account: { id: number; username: string } | null = null;
     if (url.searchParams.get('queue') === '1v1') {
-      account = deps.whoIs?.(req) ?? null;
+      account = who?.account ?? null;
       if (role !== 'display' || !account) { refuse(ws, 'Sign in to play ranked 1v1', 'signin'); return; }
       if (rooms.size >= MAX_ROOMS) { refuse(ws, 'The server is full — try again in a minute', 'full'); return; }
       room = newRoom(genCode(), 'ranked');
@@ -350,7 +357,7 @@ export function createRelay(deps: RelayDeps = {}) {
     self.room = r;
     if (r.mode === 'ranked' && account) {
       r.users.set(self.id, account.id);
-      r.info.set(self.id, { name: account.username, rating: deps.ratingOf?.(account.id) ?? 1000 });
+      r.info.set(self.id, { name: account.username, rating: who?.rating ?? 1000 });
     }
     if (r.leader === self.id) clearTimeout(r.leaderTimer);
     electLeader(r);
@@ -409,10 +416,16 @@ export function createRelay(deps: RelayDeps = {}) {
     httpServer.on('upgrade', (req, socket, head) => {
       if (!req.url?.startsWith('/relay')) return; // Vite HMR handles its own upgrades
       const url = new URL(req.url, 'http://localhost');
-      wss.handleUpgrade(req, socket, head, (ws) => {
-        wss.emit('connection', ws, req);
-        onConnection(ws, url, req);
-      });
+      // the ranked queue needs the account and its rating: looked up before the socket opens, so the
+      // connection handler stays synchronous and no early message can arrive before the seat exists
+      const pre = url.searchParams.get('queue') === '1v1' ? lookupAccount(req) : Promise.resolve(null);
+      pre.then((who) => {
+        if (socket.destroyed) return;
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          wss.emit('connection', ws, req);
+          onConnection(ws, url, req, who);
+        });
+      }, () => socket.destroy());
     });
   }
 

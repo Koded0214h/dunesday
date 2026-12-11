@@ -9,6 +9,24 @@ import WebSocket from 'ws';
 const ROOT = new URL('..', import.meta.url).pathname;
 const DB = new URL('../data/test-backend.db', import.meta.url).pathname;
 for (const f of [DB, DB + '-wal', DB + '-shm']) rmSync(f, { force: true });
+// Postgres/Redis only through TEST_* variables, never the DATABASE_URL/REDIS_URL a .env may hold: the tests
+// create throwaway accounts and wipe the tables first. The database name must say it's a test one.
+const PGURL = process.env.TEST_DATABASE_URL || '', REDISURL = process.env.TEST_REDIS_URL || '';
+if (PGURL) {
+  if (!/test/i.test(new URL(PGURL).pathname)) { console.error('TEST_DATABASE_URL must name a test database (…/something_test)'); process.exit(2); }
+  const pg = (await import('pg')).default;
+  const c = new pg.Client({ connectionString: PGURL });
+  await c.connect();
+  await c.query('DROP TABLE IF EXISTS ratings, matches, pay_events, unlocks, hero_orders, sessions, users CASCADE');
+  await c.end();
+}
+if (REDISURL) {
+  const { createClient } = await import('redis');
+  const r = createClient({ url: REDISURL }); await r.connect();
+  for await (const keys of r.scanIterator({ MATCH: 'dd:*', COUNT: 500 })) if (keys.length) await r.del(keys);
+  await r.quit();
+}
+console.log(`database: ${PGURL ? 'Postgres' : 'SQLite'} · cache: ${REDISURL ? 'Redis' : 'memory'}`);
 let pass = 0, fail = 0;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (c, msg) => { if (c) { pass++; console.log('  ✓', msg); } else { fail++; console.log('  ✗', msg); } };
@@ -34,7 +52,7 @@ const BPORT = bachs.address().port;
 
 // ---- the server ----
 const PORT = 18080 + Math.floor(Math.random() * 500);
-const srv = spawn('node', ['server/prod.ts'], { cwd: ROOT, env: { ...process.env, PORT: String(PORT), DUNESDAY_DB: DB, BACHS_SECRET_KEY: 'sk_sandbox_test', BACHS_WEBHOOK_SECRET: 'whsec_test', BACHS_API_BASE: `http://127.0.0.1:${BPORT}` }, stdio: ['ignore', 'pipe', 'pipe'] });
+const srv = spawn('node', ['server/prod.ts'], { cwd: ROOT, env: { ...process.env, DATABASE_URL: PGURL, REDIS_URL: REDISURL, PORT: String(PORT), DUNESDAY_DB: DB, BACHS_SECRET_KEY: 'sk_sandbox_test', BACHS_WEBHOOK_SECRET: 'whsec_test', BACHS_API_BASE: `http://127.0.0.1:${BPORT}` }, stdio: ['ignore', 'pipe', 'pipe'] });
 let log = ''; srv.stdout.on('data', (d) => log += d); srv.stderr.on('data', (d) => log += d);
 for (let i = 0; i < 50 && !log.includes('http://'); i++) await new Promise((r) => setTimeout(r, 100));
 const B = `http://127.0.0.1:${PORT}`; srv.on('exit', (c) => console.log('SERVER EXIT', c, log.slice(-1500)));
