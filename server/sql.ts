@@ -204,14 +204,17 @@ async function openPostgres(url: string): Promise<Sql> {
   const pool = new pg.Pool({ connectionString: conn, ssl, max: Number(process.env.DATABASE_POOL || 10), idleTimeoutMillis: 30_000, connectionTimeoutMillis: 10_000 });
   pool.on('error', (e) => console.error('[db] idle connection error:', e.message)); // a dropped idle connection must not crash the server
   // first boot creates the tables; several servers starting at once take turns (advisory lock)
+  // (a transaction-scoped lock: poolers like Neon's or PgBouncer don't keep session locks)
   const c = await pool.connect();
   try {
-    await c.query('SELECT pg_advisory_lock(872401)');
+    await c.query('BEGIN');
+    await c.query('SELECT pg_advisory_xact_lock(872401)');
     await c.query(tables('SERIAL PRIMARY KEY', 'BIGINT'));
-  } finally {
-    await c.query('SELECT pg_advisory_unlock(872401)').catch(() => {});
-    c.release();
-  }
+    await c.query('COMMIT');
+  } catch (e) {
+    await c.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally { c.release(); }
   return new PgSql(pool, pool);
 }
 
