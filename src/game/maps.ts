@@ -71,17 +71,16 @@ export interface Words {
   creature: string; // the hunter, as a name in a shout
   creatureShort: string; // "THE WORM"
   creatureLow: string; // "The worm"
-  sign: string; // the HUD's danger meter
-  signAlert: string; // it's hunting you
+  sign: string; // the HUD's danger meter ("WORM ALERT")
+  signAlert: string; // it's hunting you, and what to do about it
   breach: string; // it struck
   safe: string; // banner under a safe section's name
   open: string; // banner under an open section's name
-  water: string; waterOut: string;
-  spice: string; spiceRush: string; spiceBlow: string;
-  honour: string;
-  thumper: string; plantKey: string; plantTap: string; thumperRock: string;
+  spiceRush: string; spiceBlow: string;
+  honour: string; // the ride meter's label
+  thumper: string; plantKey: string; plantTap: string; thumperRock: string; // the "call it" button, its prompts, and why not here
   comes: string; heldRock: string;
-  hooked: string; hookedAuto: string; hookedEarned: string;
+  hooked: string; left: string; // you're on it / you didn't take it and it went away
   ride: string; rides: string; // toast for the rider / for everyone else (prefixed with the name)
   escaped: string; gotYou: string; gotThem: string; // gotThem is prefixed to the driver's name
   fellInto: string;
@@ -264,16 +263,15 @@ const ARRAKIS: MapDef = {
   creature: 'worm',
   words: {
     creature: 'SHAI-HULUD', creatureShort: 'THE WORM', creatureLow: 'The worm',
-    sign: 'WORMSIGN', signAlert: 'WORMSIGN!', breach: 'SHAI-HULUD!',
-    safe: 'ROCK · SHAI-HULUD CANNOT FOLLOW', open: 'OPEN SAND · WALK WITHOUT RHYTHM',
-    water: 'WATER', waterOut: 'DEHYDRATED',
-    spice: 'SPICE', spiceRush: 'SPICE RUSH!', spiceBlow: 'SPICE BLOW!',
-    honour: 'HONOUR',
-    thumper: 'THUMPER', plantKey: 'FULL HONOUR: PRESS T TO PLANT THE THUMPER', plantTap: 'FULL HONOUR: TAP THUMPER WHEN READY',
-    thumperRock: 'THUMPERS NEED OPEN SAND, NOT ROCK',
-    comes: 'SHAI-HULUD COMES', heldRock: 'GET BACK ON THE SAND · IT CAN\'T REACH YOU ON ROCK',
-    hooked: 'HOOKED!', hookedAuto: 'YOUR HOOKS BIT · RIDE SHAI-HULUD', hookedEarned: 'THE WATER OF LIFE IS YOURS · RIDE SHAI-HULUD',
-    ride: 'WATER OF LIFE: RIDE SHAI-HULUD!', rides: 'RIDES SHAI-HULUD!',
+    sign: 'WORM ALERT', signAlert: 'WORM ATTACK! SWERVE OR GET TO ROCK', breach: 'SHAI-HULUD!',
+    safe: 'ROCK · THE WORM CAN\'T REACH YOU HERE', open: 'OPEN SAND · THE WORM HUNTS HERE',
+    spiceRush: 'SPICE RUSH! FREE BOOST', spiceBlow: 'SPICE BLOW! +BOOST',
+    honour: 'RIDE',
+    thumper: 'CALL WORM', plantKey: 'RIDE READY! PRESS T TO CALL THE WORM', plantTap: 'RIDE READY! TAP CALL WORM',
+    thumperRock: 'GET ON THE SAND FIRST: THE WORM CAN\'T REACH ROCK',
+    comes: 'THE WORM IS COMING', heldRock: 'GET BACK ON THE SAND · IT CAN\'T REACH YOU ON ROCK',
+    hooked: 'YOU\'RE ON!', left: 'IT SANK AWAY',
+    ride: 'RIDING SHAI-HULUD!', rides: 'RIDES SHAI-HULUD!',
     escaped: 'ESCAPED THE WORM', gotYou: 'THE WORM GOT YOU', gotThem: 'The worm got',
     fellInto: 'the Red Chasm',
     brand: null,
@@ -460,16 +458,15 @@ const SHATTERED: MapDef = {
   creature: 'leviathan',
   words: {
     creature: 'THE LEVIATHAN', creatureShort: 'THE LEVIATHAN', creatureLow: 'The leviathan',
-    sign: 'LEVIATHAN', signAlert: 'LEVIATHAN OVERHEAD!', breach: 'IT DIVES!',
-    safe: 'COVER · THE LEVIATHAN CANNOT DIVE HERE', open: 'OPEN GROUND · WATCH THE SKY',
-    water: 'OXYGEN', waterOut: 'OUT OF AIR',
-    spice: 'AETHER', spiceRush: 'AETHER RUSH!', spiceBlow: 'AETHER VENT!',
-    honour: 'VALOR',
-    thumper: 'BEACON', plantKey: 'FULL VALOR: PRESS T TO LIGHT THE BEACON', plantTap: 'FULL VALOR: TAP BEACON WHEN READY',
-    thumperRock: 'BEACONS NEED OPEN SKY, NOT COVER',
-    comes: 'THE LEVIATHAN COMES', heldRock: 'GET BACK IN THE OPEN · IT CAN\'T DIVE INTO COVER',
-    hooked: 'GRAPPLED!', hookedAuto: 'YOUR GRAPPLE BIT · RIDE THE LEVIATHAN', hookedEarned: 'THE SKY IS YOURS · RIDE THE LEVIATHAN',
-    ride: 'RIDE THE LEVIATHAN!', rides: 'RIDES THE LEVIATHAN!',
+    sign: 'LEVIATHAN ALERT', signAlert: 'LEVIATHAN ATTACK! SWERVE OR TAKE COVER', breach: 'IT DIVES!',
+    safe: 'COVER · THE LEVIATHAN CAN\'T REACH YOU HERE', open: 'OPEN GROUND · THE LEVIATHAN HUNTS HERE',
+    spiceRush: 'AETHER RUSH! FREE BOOST', spiceBlow: 'AETHER VENT! +BOOST',
+    honour: 'RIDE',
+    thumper: 'CALL LEVIATHAN', plantKey: 'RIDE READY! PRESS T TO CALL THE LEVIATHAN', plantTap: 'RIDE READY! TAP CALL LEVIATHAN',
+    thumperRock: 'GET OUT IN THE OPEN FIRST: IT CAN\'T REACH COVER',
+    comes: 'THE LEVIATHAN IS COMING', heldRock: 'GET BACK IN THE OPEN · IT CAN\'T DIVE INTO COVER',
+    hooked: 'YOU\'RE ON!', left: 'IT FLEW OFF',
+    ride: 'RIDING THE LEVIATHAN!', rides: 'RIDES THE LEVIATHAN!',
     escaped: 'ESCAPED THE LEVIATHAN', gotYou: 'THE LEVIATHAN GOT YOU', gotThem: 'The leviathan got',
     fellInto: 'the Fissure',
     brand: ['THE SHATTERED WORLD · DUSK', 'Race the dead world · Dodge the moonfall · Ride the leviathan'],

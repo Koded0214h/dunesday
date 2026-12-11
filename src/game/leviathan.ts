@@ -892,9 +892,8 @@ export class BeaconTrials {
     const tt = a.ending >= 0 ? CALL_TIME + a.ending : a.prog;
     const k = Math.max(0, 1 - tt / CALL_TIME);
     const rear = THREE.MathUtils.smoothstep(tt, CALL_TIME - RISE, CALL_TIME);
-    const lunge = a.ending >= 0 ? Math.min(1, a.ending / 0.5) : 0;
-    const climb = a.ending >= 0 ? THREE.MathUtils.smoothstep(a.ending, 0.6, 1.8) : 0; // missed: it pulls up and away
-    const dist = Math.max(0, END_DIST + (START_DIST - END_DIST) * k - lunge * END_DIST);
+    const climb = a.ending >= 0 ? THREE.MathUtils.smoothstep(a.ending, 0.2, 1.6) : 0; // left: it pulls up and away (never at you)
+    const dist = END_DIST + (START_DIST - END_DIST) * k;
     const ang = a.side * 0.6 * k;
     const ax = f.x * Math.cos(ang) - f.z * Math.sin(ang), az = f.z * Math.cos(ang) + f.x * Math.sin(ang);
     const hx = c.x + ax * dist, hz = c.z + az * dist;
@@ -947,7 +946,7 @@ export class BeaconTrials {
       a.beam.position.set(h0.x, this.ground(h0.x, h0.z), h0.z);
       (a.beam.material as THREE.MeshBasicMaterial).opacity = 0.14 + 0.12 * pulse;
     }
-    const open = Math.max(rear, lunge * (1 - climb));
+    const open = rear * (1 - climb);
     a.head.setOpen(open);
     if (go) a.head.glow.emissiveIntensity += 1.5;
     if (dt <= 0) return;

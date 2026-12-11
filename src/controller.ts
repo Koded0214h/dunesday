@@ -309,14 +309,12 @@ function onMessage(m: any) {
   }
 }
 
-/** The thumper button's name on this map (the Shattered World calls it a beacon). */
-let thumperLbl = 'THUMPER';
+/** The call button's name on this map ("CALL WORM", "CALL LEVIATHAN"). */
+let thumperLbl = 'CALL WORM';
 /** Each map has its own words for the gauges and the creature. */
-function setWords(w?: { spice: string; water: string; honour: string; thumper: string; lamp: string; riding: string }) {
+function setWords(w?: { honour: string; thumper: string; lamp: string; riding: string }) {
   if (!w) return;
   const lab = (bar: string, text: string) => { const s = document.querySelector(`.bar.${bar}`)?.parentElement?.querySelector('span'); if (s) s.textContent = text; };
-  lab('spice', w.spice);
-  lab('water', w.water);
   lab('honour', w.honour);
   $('lamp').textContent = w.lamp;
   const rb = $('ridebar').querySelector('span');
@@ -438,7 +436,6 @@ function renderState(m: any) {
   $('lap').textContent = String(m.lap);
   $('laps').textContent = String(m.laps);
   $('spice').style.transform = `scaleX(${m.sp / 100})`;
-  $('water').style.transform = `scaleX(${m.wa / 100})`;
   $('heat').style.transform = `scaleX(${m.he / 100})`;
   const lamp = $('lamp');
   lamp.classList.toggle('hot', m.dg > 0.05 || m.he >= 95);
@@ -583,7 +580,7 @@ if (params.has('preview')) {
   setInterval(() => {
     k += 0.1;
     const pv = params.get('preview') || 'race';
-    renderState({ phase: pv === 'lobby' ? 'lobby' : 'race', pos: 3, tot: 6, lap: 2, laps: 3, kmh: Math.round(110 + Math.sin(k) * 40), sp: 62, wa: 48, he: 72, dg: 0, bo: 1,
+    renderState({ phase: pv === 'lobby' ? 'lobby' : 'race', pos: 3, tot: 6, lap: 2, laps: 3, kmh: Math.round(110 + Math.sin(k) * 40), sp: 62, he: 72, dg: 0, bo: 1,
       hero: 'CAPTAIN VALOR', hc: '#d9a440', atk: 'SHIELD THROW', def: 'SHIELD UP', atkB: 'The shield hits the car ahead, then ricochets to another', defB: 'Blocks every hit for 5 s; your rams hit twice as hard',
       ch: pv === 'race' ? 100 : 64, rd: pv === 'race' ? 1 : 0, on: 0, th: pv === 'race' ? 1 : 0, hn: pv === 'race' ? 100 : 40, ar: 70, ko: pv === 'ko' ? 1 : 0,
       ride: pv === 'ride' ? 0.6 : 0,

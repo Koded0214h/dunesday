@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { World, SECTIONS, CHASM, type Collider, mulberry32 } from './world';
-import { Car, MAX_SPICE, MAX_WATER, SPICE_REGEN, SPICE_REGEN_DELAY, MAX_ARMOR, KO_TIME, SHIELD_TIME, RIDE_TIME, emptyInput, type CarInput } from './car';
+import { Car, MAX_SPICE, STUN_MAX, SPICE_REGEN, SPICE_REGEN_DELAY, MAX_ARMOR, KO_TIME, SHIELD_TIME, RIDE_TIME, emptyInput, type CarInput } from './car';
 import { Abilities, ABILITIES, abilityIcon, START_CHARGE, lappedBy, type AbMode, type AbilityEvent, type Hit, type HitResult } from './abilities';
 import { RideWorms, waterCacheMesh } from './ride';
 import { Wrecker, type WormHead } from './wreck';
 import type { Smashable } from './props';
 import { chunkStatic } from './chunk';
 import { enterFullscreen } from '../pwa';
-import { MakerTrials, HONOUR_MAX, CALL_TIME, RING_TIME, GREEN_TIME, GREEN_DIST, AUTO_RIDE } from './trial';
+import { MakerTrials, HONOUR_MAX, CALL_TIME, RING_TIME, GREEN_TIME, GREEN_DIST, WAIT_TIME } from './trial';
 import { Worm, type WormEvent, type Hunter } from './worm';
 import { Leviathan, RideLeviathans, BeaconTrials } from './leviathan';
 import { Particles, TireTracks } from './fx';
@@ -135,7 +135,7 @@ export class Game {
   /** The Water of Life: two per lap, hidden in the spice. Drink it and you ride a sandworm. */
   private waterCaches: { mesh: THREE.Object3D; pos: THREE.Vector3; respawn: number }[] = [];
   private trials!: MakerTrials | BeaconTrials;
-  private trialState = new Map<Car, { t: number; judged: boolean; result?: 'ok'; go: boolean; held: '' | 'rock' | 'ko'; auto?: boolean; resultT: number }>();
+  private trialState = new Map<Car, { t: number; judged: boolean; result?: 'ok' | 'left'; go: boolean; held: '' | 'rock' | 'ko'; resultT: number }>();
   private gauntlet = new Map<Car, { sec: number; clean: boolean }>();
   private chasmScore = new Map<Car, number>(); // last lap the chasm was cleared
   private padCool = new Map<Car, number>();
@@ -902,8 +902,8 @@ export class Game {
 
   private openMapPicker() {
     const FACTS: Record<string, string[]> = {
-      arrakis: ['Shai-Hulud hunts the loudest car', 'Spice blows, water caches, rock gauntlets', 'Earn honour, plant a thumper, ride the worm'],
-      shattered: ['The Leviathan circles overhead', 'Low gravity stretches · long, floaty jumps', 'Moonfall strikes and sorcerers’ portals'],
+      arrakis: ['Drive fast on open sand and the worm comes for you', 'Rock is safe ground · spice blows give boost', 'Fill your ride meter, call the worm, ride it'],
+      shattered: ['The Leviathan hunts fast cars in the open', 'Low gravity · dodge the falling moon', 'Hidden portals jump you ahead with a boost'],
     };
     const maps = MAP_ORDER.map((id) => ({ id, name: MAPS[id].name, tag: MAPS[id].tag, facts: FACTS[id] ?? [] }));
     this.hud.pickMap(maps, MAP.id, this.isLeader, (id) => {
@@ -1136,11 +1136,9 @@ export class Game {
       car.finished = false;
       car.finishTime = 0;
       car.spice = 35;
-      car.water = MAX_WATER;
       car.heat = 0;
       car.score = 0;
       car.miniBoost = 0;
-      car.dehydrated = 0;
       car.wormImmune = 0;
       car.resetCooldown = 0;
       car.stuckT = 0;
@@ -1295,7 +1293,8 @@ export class Game {
       car.progress = car.lap + car.idx / t.N;
       car.finished = s.finished;
       car.finishTime = s.finishTime;
-      car.heat = s.heat; car.water = s.water; car.spice = s.spice;
+      car.heat = s.heat; car.spice = s.spice;
+      if (s.armor > 0) car.armor = Math.min(car.armorMax, s.armor);
       car.wormImmune = Math.max(car.wormImmune, 3); // a moment to get your bearings
     }
     for (const r of Array.isArray(m.race) ? m.race : []) {
@@ -1326,6 +1325,7 @@ export class Game {
     }
     if (this.selecting) this.closeSelect(true); // the host started: race with whoever is highlighted
     this.phase = 'lobby'; // allow re-layout
+    this.sfx.nextMusic(); // a different track every race
     this.refreshLocalPlayers();
     this.trialsOnStart();
     this.applySpec(spec);
@@ -1615,7 +1615,8 @@ export class Game {
       car.wormImmune = Math.max(0, car.wormImmune - dt);
       if (car.ride > 0) {
         car.ride -= dt;
-        car.water = MAX_WATER;
+        // the rider decides: BRAKE jumps off (after a moment, so the tap that hooked it can't)
+        if (car.human && car.input.brake > 0.5 && RIDE_TIME - car.ride > 1.2) car.ride = Math.min(car.ride, 0);
         car.wormImmune = Math.max(car.wormImmune, 1);
         if (car.ride <= 0 && this.badDismount(car)) car.ride = 0.05; // never drop the rider into the chasm
         if (car.ride <= 0) this.endRide(car);
@@ -1717,9 +1718,9 @@ export class Game {
       const lp = this.lpOf(car);
       if (d < STRIKE_R && !this.untouchable(car) && car.shield <= 0) {
         const away = d > 0.3 ? new THREE.Vector3(dx / d, 0, dz / d) : car.forward.clone().negate();
-        car.knock(away, 9 + 9 * (1 - d / STRIKE_R));
+        car.knock(away, 5 + 5 * (1 - d / STRIKE_R)); // a jolt and a hop you can drive out of, not a throw
         if (lp) {
-          lp.cam.shake = Math.max(lp.cam.shake, 1.2);
+          lp.cam.shake = Math.max(lp.cam.shake, 0.8);
           if (this.phase === 'race') this.toast(lp, 'HIT BY THE MOONFALL', 'bad');
           this.haptic(car, [200, 60, 200], 0.9);
         }
@@ -1886,14 +1887,6 @@ export class Game {
     car.heat = Math.max(0, Math.min(100, car.heat));
 
     const lp = racing ? this.lpOf(car) : undefined;
-    if (racing) {
-      if (car.surface === 'sand' && car.ride <= 0) car.water -= 0.8 * dt; // scarce: only the water caches (and a worm ride) refill it
-      if (car.water <= 0 && car.dehydrated <= 0) {
-        car.dehydrated = 2.2;
-        car.water = 40;
-        if (lp) { this.toast(lp, MAP.words.waterOut, 'bad'); this.haptic(car, 300, 0.4); }
-      }
-    }
     // spice recharges slowly once you've stopped boosting for a moment
     car.boostIdle = car.input.boost ? 0 : car.boostIdle + dt;
     if (racing && car.boostIdle > SPICE_REGEN_DELAY && car.spice < MAX_SPICE && car.koT <= 0) car.spice = Math.min(MAX_SPICE, car.spice + SPICE_REGEN * dt);
@@ -1914,7 +1907,7 @@ export class Game {
 
     // Auto-recover: stuck, lost in the desert, or off the edge
     const pushing = car.input.throttle > 0.5 || car.input.brake > 0.5;
-    car.stuckT = car.speed < 1.5 && pushing && car.stunned <= 0 && car.dehydrated <= 0 ? car.stuckT + dt : 0;
+    car.stuckT = car.speed < 1.5 && pushing && car.stunned <= 0 ? car.stuckT + dt : 0;
     const lost = car.offTrackTime > (car.human ? 8 : 4);
     if (car.stuckT > (car.human ? 4 : 3) || lost || car.edgeT > 3) {
       this.respawn(car);
@@ -2004,7 +1997,7 @@ export class Game {
   // Fremen honour and the Maker Trial (see trial.ts): how a real player earns the Water of Life
   // -------------------------------------------------------------------------
 
-  /** Honour for a real player on this screen. Small amounts arrive quietly; big ones get a toast. */
+  /** The ride meter (honour) for a real player on this screen. It fills quietly (the bar glows); a named feat says why, without numbers. */
   private addHonour(car: Car, amt: number, why?: string) {
     if (!car.human || !car.local || this.phase !== 'race' || car.ride > 0 || this.trialState.has(car)) return;
     const before = car.honour;
@@ -2014,7 +2007,7 @@ export class Game {
     if (before < HONOUR_MAX && car.honour >= HONOUR_MAX) {
       this.toast(lp, lp.source.type === 'pad' || matchMedia('(pointer: coarse)').matches ? MAP.words.plantTap : MAP.words.plantKey, 'good');
       this.haptic(car, [80, 50, 80, 50, 160], 0.8);
-    } else if (why && amt > 0) this.toast(lp, `${why} +${Math.round(amt)} ${MAP.words.honour}`, 'good');
+    } else if (why && amt > 0) this.toast(lp, why, 'good');
   }
 
   /** Touched a rock, a wall or the sand: this run through the hard section isn't clean any more. */
@@ -2027,7 +2020,7 @@ export class Game {
   private honourTick(car: Car, dt: number) {
     if (!car.grounded) car.lastAir += dt;
     else {
-      if (car.lastAir > 0.75 && car.koT <= 0) this.addHonour(car, Math.min(14, Math.round(car.lastAir * 7)), 'BIG AIR');
+      if (car.lastAir > 0.75 && car.koT <= 0) this.addHonour(car, Math.min(14, Math.round(car.lastAir * 7))); // the landing already says BIG AIR
       car.lastAir = 0;
     }
     const t = this.world.track;
@@ -2067,12 +2060,13 @@ export class Game {
 
   /**
    * Per step during a player's trial. It can't be failed: on rock or knocked out the worm just waits;
-   * inside GREEN_DIST any tap rides it; and if it arrives untouched you're carried onto it anyway.
+   * inside GREEN_DIST any tap rides it. It never takes you without a tap: left alone it waits a moment
+   * in front of you, then sinks away, and your meter stays full for another call.
    */
   private trialTick(car: Car, dt: number) {
     const st = this.trialState.get(car);
     if (!st) return; // the player plants the thumper when they choose (plantThumper)
-    if (st.judged) { st.resultT += dt; if (st.resultT > 1.6) this.trialState.delete(car); return; }
+    if (st.judged) { st.resultT += dt; if (st.resultT > 2.6) this.trialState.delete(car); return; } // long enough to read the tip
     car.wormImmune = Math.max(car.wormImmune, 0.5); // the hunting worm leaves you to the Maker
     st.held = car.koT > 0 ? 'ko' : car.surface === 'rock' && !st.go ? 'rock' : '';
     this.trials.hold(car, !!st.held);
@@ -2082,14 +2076,14 @@ export class Game {
       const lp = this.lpOf(car);
       if (lp) { this.sfx.count(true); this.haptic(car, [60, 40, 60, 40, 160], 1); lp.cam.shake = Math.max(lp.cam.shake, 0.3); }
     }
-    if (st.go && st.t >= CALL_TIME + AUTO_RIDE && car.koT <= 0) { st.auto = true; this.passTrial(car); }
+    if (st.go && st.t >= CALL_TIME + WAIT_TIME) this.leaveTrial(car);
   }
 
   /** T / d-pad left-right / the THUMPER button: call the Maker when you're ready (full honour, open sand). */
   private plantThumper(lp: LocalPlayer | undefined) {
     const car = lp?.car;
     if (!lp || !car || this.phase !== 'race' || this.trialState.has(car) || car.ride > 0) return;
-    const why = car.honour < HONOUR_MAX ? `${MAP.words.honour} ${Math.floor(car.honour)}/${HONOUR_MAX}: NOT YET`
+    const why = car.honour < HONOUR_MAX ? `RIDE METER ${Math.floor(car.honour)}% · NOT READY YET`
       : car.koT > 0 ? 'NOT WHILE KNOCKED OUT'
       : car.finished ? '' : car.surface === 'rock' ? MAP.words.thumperRock
       : !car.grounded ? 'LAND FIRST' : '';
@@ -2116,6 +2110,14 @@ export class Game {
     return true;
   }
 
+  /** Not taken up: it sinks away. Nothing is lost: the meter is still full, call it again any time. */
+  private leaveTrial(car: Car) {
+    const st = this.trialState.get(car)!;
+    st.judged = true; st.result = 'left'; st.resultT = 0;
+    this.trials.end(car, false);
+    this.netSend({ t: 'trial', id: car.id, st: 'end', ok: false });
+  }
+
   private passTrial(car: Car) {
     const st = this.trialState.get(car)!;
     st.judged = true; st.result = 'ok'; st.resultT = 0;
@@ -2131,14 +2133,15 @@ export class Game {
     const st = this.trialState.get(car);
     if (!st) return null;
     const touch = matchMedia('(pointer: coarse)').matches;
-    if (st.judged) return { title: MAP.words.hooked, sub: st.auto ? MAP.words.hookedAuto : MAP.words.hookedEarned, ring: null, key: '✔', state: 'ok' as const };
+    if (st.judged && st.result === 'left') return { title: MAP.words.left, sub: `CALL IT AGAIN WHEN YOU'RE READY`, ring: null, key: '', state: 'bad' as const };
+    if (st.judged) return { title: MAP.words.hooked, sub: 'STEER TO SMASH RIVALS · BRAKE TO JUMP OFF', ring: null, key: '✔', state: 'ok' as const };
     const m = Math.round(this.trials.distance(car));
     if (!st.go) {
       const sub = st.held === 'rock' ? MAP.words.heldRock : st.held === 'ko' ? 'HOLD ON… IT WAITS FOR YOU'
-        : `${m} M · GREEN AT ${GREEN_DIST} M`;
+        : `${m} M AWAY · TAP WHEN IT TURNS GREEN`;
       return { title: MAP.words.comes, sub, ring: null, key: '' };
     }
-    const left = CALL_TIME - st.t;
+    const left = CALL_TIME + WAIT_TIME - st.t; // the ring closes over the green window: approach, then its wait
     return { title: 'RIDE IT!', sub: pad || touch ? 'TAP ANYWHERE' : 'CLICK ANYWHERE · OR Q / E', ring: Math.max(0, left / RING_TIME), key: 'RIDE', state: 'go' as const };
   }
 
@@ -2151,7 +2154,7 @@ export class Game {
     if (!lp || !car || this.phase !== 'race') return;
     if (this.trialState.has(car)) { this.hookAttempt(car); return; } // during the trial both buttons are the hook
     if (this.abilities.use(car, mode)) { this.haptic(car, 60, 0.6); return; }
-    if (car.ride <= 0 && car.koT <= 0 && !car.finished) this.toast(lp, `CHARGING ${Math.floor(car.ab.charge * 100)}%`, 'info');
+    if (car.ride <= 0 && car.koT <= 0 && !car.finished) this.toast(lp, `POWER ${Math.floor(car.ab.charge * 100)}% · NOT READY`, 'info');
   }
 
   /** Shielded, raging, out of phase or riding a worm: nothing lands. */
@@ -2191,10 +2194,10 @@ export class Game {
     t.lastHitBy = by.id;
     if (h.slow) t.ab.slow = Math.max(t.ab.slow, h.slow);
     if (h.knock > 0) t.knock(h.dir, h.knock);
-    if (h.stun > 0 && t.ab.grip <= 0) t.stunned = Math.max(t.stunned, h.stun);
+    if (h.stun > 0 && t.ab.grip <= 0) t.stunned = Math.max(t.stunned, Math.min(STUN_MAX, h.stun));
     if (lp) {
       lp.cam.shake = Math.max(lp.cam.shake, 0.7);
-      if (h.blind && lp === this.locals[0]) this.flash = Math.max(this.flash, h.blind);
+      if (h.blind && lp === this.locals[0]) this.flash = Math.max(this.flash, h.blind * 0.5); // a glare, not a white-out
       this.haptic(t, [80, 40, 120], 0.8);
     }
     if (t.armor <= 0) { this.knockOut(t, by, h.dir.x, h.dir.z); return 'hit'; }
@@ -2219,7 +2222,6 @@ export class Game {
   /** Drink the Water of Life (on the screen that owns the car): ride Shai-Hulud. */
   private startRide(car: Car) {
     car.ride = RIDE_TIME;
-    car.water = MAX_WATER;
     car.armor = car.armorMax;
     car.stunned = 0;
     car.wormImmune = RIDE_TIME + 2;
@@ -2258,10 +2260,7 @@ export class Game {
     car.miniBoost = Math.max(car.miniBoost, 1.3); // keeps the pace, then settles to normal top speed
     car.wormImmune = Math.max(car.wormImmune, 2);
     const lp = this.lpOf(car);
-    if (lp) {
-      this.toast(lp, 'BACK ON WHEELS', 'info');
-      if (lp === this.locals[0]) { this.rideMusic?.(); this.rideMusic = null; }
-    }
+    if (lp === this.locals[0]) { this.rideMusic?.(); this.rideMusic = null; }
   }
 
   /** Over the chasm gap or still inside a rock wall: keep riding a moment longer. */
@@ -2333,7 +2332,7 @@ export class Game {
       if (me.armor <= 0) {
         const away = me === A ? -1 : 1; // fly away from the other car
         this.knockOut(me, other, nx * away, nz * away);
-      } else if (lp && dmg > 15) this.toast(lp, `ARMOR ${Math.round(me.armor)}%`, 'bad');
+      }
     }
   }
 
@@ -2423,7 +2422,6 @@ export class Game {
           if (-rel > 8) {
             for (const c of [A, B]) {
               if (!c.local) continue;
-              c.water -= 2;
               const lp = this.lpOf(c);
               if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.35); this.haptic(c, 60 + Math.min(80, -rel * 3), Math.min(1, 0.4 - rel / 30)); this.sfx.hit(); c.score += 50; }
             }
@@ -2447,7 +2445,6 @@ export class Game {
           car.vel.x -= nx * vn * 1.4; car.vel.z -= nz * vn * 1.4;
           if (vn < -4) this.scrape(car);
           if (vn < -12) {
-            car.water -= 3;
             const lp = this.lpOf(car);
             if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.5); this.haptic(car, 90, 0.85); this.sfx.hit(); }
           }
@@ -2473,7 +2470,7 @@ export class Game {
         car.vel.x *= 0.96; car.vel.z *= 0.96;
         for (let q = 0; q < 6; q++) this.fx.emit(car.pos.x + rgt.x * sgn * 2, car.pos.y + 0.8, car.pos.z + rgt.z * sgn * 2, (Math.random() - 0.5) * 8, Math.random() * 5, (Math.random() - 0.5) * 8, SPICE_GLOW, 1, 0.25, 0.35, { gravity: 16 });
         const lp = this.lpOf(car);
-        if (vn > 10) { car.water -= 2; if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.4); this.sfx.hit(); this.haptic(car, 70, 0.65); } }
+        if (vn > 10) { if (lp) { lp.cam.shake = Math.max(lp.cam.shake, 0.4); this.sfx.hit(); this.haptic(car, 70, 0.65); } }
       }
     }
   }
@@ -2562,14 +2559,14 @@ export class Game {
     for (const w of this.waterCaches) {
       if (w.respawn > 0) continue;
       for (const car of this.cars) {
-        if (!car.local || car.koT > 0 || car.water > MAX_WATER - 5) continue;
+        if (!car.local || car.koT > 0 || car.armor > car.armorMax - 5) continue;
         const dx = car.pos.x - w.pos.x, dz = car.pos.z - w.pos.z, dy = car.pos.y + 1 - w.pos.y;
         if (dx * dx + dz * dz + dy * dy > 14) continue;
         w.respawn = 18;
         w.mesh.visible = false;
-        car.water = Math.min(MAX_WATER, car.water + WATER_REFILL);
+        car.armor = Math.min(car.armorMax, car.armor + car.armorMax * WATER_REFILL / 100);
         const lp = this.lpOf(car);
-        if (lp) { this.sfx.water(); this.toast(lp, `${MAP.words.water} +${WATER_REFILL}`, 'good'); this.haptic(car, 40, 0.3); }
+        if (lp) { this.sfx.water(); this.toast(lp, `HEALTH +${WATER_REFILL}`, 'good'); this.haptic(car, 40, 0.3); }
         for (let k = 0; k < 30; k++) this.fx.emit(w.pos.x, w.pos.y, w.pos.z, (Math.random() - 0.5) * 9, Math.random() * 10, (Math.random() - 0.5) * 9, WATER_GLOW, 1, 0.6, 0.9, { gravity: 10, grow: 0.5 });
         break;
       }
@@ -2601,16 +2598,16 @@ export class Game {
     if (!this.isLeader || this.worm.active || this.worm.cooldown > 0) return;
     if (this.phase === 'race') {
       const huntable = (c: Car) => !c.finished && c.koT <= 0 && c.shield <= 0 && c.wormImmune <= 0 && !this.isStale(c);
-      // whoever is in front is the worm's favourite: it notices them sooner and goes after them first
+      // One rule players can see: the worm comes for whoever fills their alert meter (the leader first).
       const front = this.rankedCars().find((c) => !c.finished && !this.isStale(c));
       const candidates = this.cars
-        .filter((c) => huntable(c) && (c.heat >= 100 || (c === front && c.heat >= 65)))
+        .filter((c) => huntable(c) && c.heat >= 100)
         .sort((a, b) => Number(b === front) - Number(a === front) || Number(b.human) - Number(a.human));
       let target = candidates[0];
-      // a hungry worm doesn't wait for anyone to make noise
+      // a hungry worm goes after an AI racer now and then (so it's seen), never a player who didn't call it
       this.wormHunger -= dt;
       if (!target && this.wormHunger <= 0) {
-        const prey = this.cars.filter((c) => huntable(c) && c.surface !== 'rock');
+        const prey = this.cars.filter((c) => huntable(c) && !c.human && c.surface !== 'rock');
         target = front && prey.includes(front) && Math.random() < 0.8 ? front : prey[Math.floor(Math.random() * prey.length)];
         if (!target) this.wormHunger = 3; // nobody huntable right now: look again soon
       }
@@ -2660,7 +2657,6 @@ export class Game {
       this.knockOut(car, null, 0, 0, 'worm');
       return;
     }
-    car.water -= 35;
     if (lp) {
       lp.cam.shake = 1.4;
       lp.wasHit = true;
@@ -2673,10 +2669,10 @@ export class Game {
   private wormGaveUp(car: Car) {
     const lp = this.lpOf(car);
     if (lp && this.phase === 'race') {
-      this.toast(lp, MAP.creature === 'leviathan' ? 'SAFE UNDER COVER' : 'SAFE ON ROCK', 'good');
+      this.toast(lp, MAP.words.escaped, 'good');
       this.sfx.safe();
       car.score += 150;
-      this.addHonour(car, 20, MAP.words.escaped);
+      this.addHonour(car, 20); // the toast above says it
       lp.hunted = false;
     }
   }
@@ -3111,7 +3107,7 @@ export class Game {
     return {
       pos: car ? ranked.indexOf(car) + 1 : 0, total: this.cars.length,
       lap: car ? Math.max(1, Math.min(car.lap, LAPS)) : 1, laps: LAPS, time: this.raceTime,
-      speed: car?.speed ?? 0, spice: car?.spice ?? 0, water: Math.max(0, car?.water ?? 0), heat: car?.heat ?? 0,
+      speed: car?.speed ?? 0, spice: car?.spice ?? 0, heat: car?.heat ?? 0,
       boosting: !!car?.boosting, danger: car && this.trialState.has(car) ? (this.trialState.get(car)!.go ? 0 : Math.min(1, this.trialState.get(car)!.t / CALL_TIME)) : lp.cam.danger, armor: car ? (car.armor / car.armorMax) * 100 : MAX_ARMOR, ko: (car?.koT ?? 0) > 0,
       order: ranked.map((c) => this.cars.indexOf(c)),
       honour: car?.honour ?? 0,

@@ -23,7 +23,7 @@ export interface NetState {
   yaw: number; yawRate: number; steer: number;
   boosting: boolean; drifting: boolean; grounded: boolean; stunned: boolean;
   lap: number; idx: number; finished: boolean; finishTime: number;
-  heat: number; water: number; spice: number; at: number;
+  heat: number; armor: number; spice: number; at: number;
   /** Points so far (shown on every screen's results). */
   score?: number;
   ko: boolean; shield: boolean; immune: boolean; riding: boolean;
@@ -38,13 +38,14 @@ const SURFACE: Record<Surface, { top: number; grip: number; drag: number }> = {
 export const BOOST_EXTRA = 16;
 export const SPICE_BURN = 24; // per second while boosting
 export const MAX_SPICE = 100;
-export const MAX_WATER = 100;
 export const SPICE_REGEN = 3.5; // per second, once you've stopped boosting for a moment
 export const SPICE_REGEN_DELAY = 1.5;
 export const MAX_ARMOR = 100;
-export const KO_TIME = 2.2; // seconds out of action before the respawn
+export const KO_TIME = 1.5; // seconds out of action before the respawn (short: you're back driving fast)
 export const SHIELD_TIME = 3; // can't be knocked out again right after a respawn
-export const RIDE_TIME = 16; // seconds on a sandworm after drinking the Water of Life (was 12)
+export const RIDE_TIME = 10; // seconds on a sandworm at most (BRAKE jumps off sooner)
+/** The longest a hit can rattle you: a stun is a short wobble you can still steer through, never lost control. */
+export const STUN_MAX = 0.7;
 /** A ridden sandworm: far faster than any car (a boosting buggy does ~55 m/s), the same for every hero. */
 export const RIDE_TOP = 92; // m/s ≈ 330 km/h
 const RIDE_ACCEL = 46;
@@ -90,7 +91,6 @@ export class Car {
   surface: Surface = 'track';
 
   spice = 35;
-  water = MAX_WATER;
   heat = 0; // worm attention 0..100
 
   // knockouts
@@ -116,8 +116,7 @@ export class Car {
   driftDir = 0;
   driftTime = 0;
   miniBoost = 0;
-  stunned = 0; // seconds of lost control
-  dehydrated = 0;
+  stunned = 0; // seconds of wobble after a hit (steering and throttle weakened, never gone)
   spin = 0; // visual spin during stun
   landingKick = 0;
   driftBoosted = false;
@@ -227,8 +226,8 @@ export class Car {
     if (firm) return;
     this.vy = Math.max(this.vy, power * 0.9);
     this.grounded = false;
-    this.stunned = 1.8;
-    this.yawRate = (Math.random() < 0.5 ? -1 : 1) * 7;
+    this.stunned = Math.max(this.stunned, 0.6);
+    this.yawRate = (Math.random() < 0.5 ? -1 : 1) * 4;
   }
 
   /**
@@ -258,7 +257,6 @@ export class Car {
     const t = world.track;
     const N = t.N, ds = t.length / N;
     this.stunned = 0;
-    this.dehydrated = 0;
     this.boosting = false;
     this.drifting = false;
     if (this.rideS < 0) { // climbing on: start from wherever the car is
@@ -311,9 +309,9 @@ export class Car {
     const ground = this.groundAt(world, this.pos.x, this.pos.z);
     this.surface = world.surfaceAt(this.pos.x, this.pos.z);
     const surf = SURFACE[this.surface];
-    const control = this.stunned > 0 || this.dehydrated > 0 ? 0 : 1;
+    // rattled by a hit: weaker for a moment, but the player is always driving
+    const control = this.stunned > 0 ? 0.4 : 1;
     if (this.stunned > 0) this.stunned -= dt;
-    if (this.dehydrated > 0) this.dehydrated -= dt;
 
     const f = this.forward.clone();
     _r.set(-f.z, 0, f.x); // right
@@ -368,8 +366,8 @@ export class Car {
       if (this.drifting) steer = this.driftDir * 0.55 + steer * 0.75;
       if (this.drifting) steerRate *= 1.3;
       const target = -steer * steerRate * Math.sign(vf || 1);
-      if (this.stunned > 0) this.yawRate *= Math.exp(-1.5 * dt);
-      else this.yawRate += (target - this.yawRate) * Math.min(1, 10 * dt);
+      // rattled: the spin dies away more slowly, but your steering still pulls it round
+      this.yawRate += (target - this.yawRate) * Math.min(1, (this.stunned > 0 ? 3 : 10) * dt);
 
       // Slope gravity pulls you down dune faces
       world.normal(this.pos.x, this.pos.z, _n);
@@ -450,7 +448,6 @@ export class Car {
     this.finished = n.finished;
     this.finishTime = n.finishTime;
     this.heat = n.heat;
-    this.water = n.water;
     this.spice = n.spice;
     if (typeof n.score === 'number') this.score = n.score;
     this.koT = n.ko ? Math.max(this.koT, 0.1) : 0;
@@ -466,7 +463,7 @@ export class Car {
     const r = (v: number, p = 100) => Math.round(v * p) / p;
     return [this.id, r(this.pos.x), r(this.pos.y), r(this.pos.z), r(this.vel.x), r(this.vy), r(this.vel.z),
       r(this.yaw, 1000), r(this.yawRate, 1000), r(this.input.steer), flags, this.lap, this.idx,
-      r(this.finishTime, 1000), Math.round(this.heat), Math.round(this.water), Math.round(this.spice), Math.round(this.score)];
+      r(this.finishTime, 1000), Math.round(this.heat), Math.round(this.armor), Math.round(this.spice), Math.round(this.score)];
   }
 
   static parseSnapshot(a: (number | string)[]): { id: string; s: NetState } {
@@ -478,7 +475,7 @@ export class Car {
         yaw: a[7] as number, yawRate: a[8] as number, steer: a[9] as number,
         boosting: !!(f & 1), drifting: !!(f & 2), grounded: !!(f & 4), finished: !!(f & 8), stunned: !!(f & 16), ko: !!(f & 32), shield: !!(f & 64), immune: !!(f & 128), riding: !!(f & 256),
         lap: a[11] as number, idx: a[12] as number, finishTime: a[13] as number,
-        heat: a[14] as number, water: a[15] as number, spice: a[16] as number, at: performance.now(),
+        heat: a[14] as number, armor: a[15] as number, spice: a[16] as number, at: performance.now(),
         score: typeof a[17] === 'number' ? a[17] : undefined,
       },
     };

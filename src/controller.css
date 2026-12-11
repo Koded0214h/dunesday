@@ -65,7 +65,6 @@ header { position: absolute; top: 0; left: 0; right: 0; height: 40px; display: f
 .bar { height: 7px; border-radius: 4px; background: rgba(255,255,255,.1); overflow: hidden; }
 .bar i { display: block; height: 100%; transform-origin: left; transform: scaleX(0); transition: transform .1s; }
 .bar.spice i { background: linear-gradient(90deg, #d5581a, #ff8a1e); box-shadow: 0 0 8px #ff8a1e; }
-.bar.water i { background: linear-gradient(90deg, #1d7fc4, #3fb6ff); }
 .lamp { font-family: 'Michroma', sans-serif; font-size: 9px; letter-spacing: .1em; padding: 5px 7px; border-radius: 6px;
   background: #2a1a12; color: #5a3a2a; border: 1px solid #3a2418; }
 .lamp.warm { background: #6a3a12; color: #ffb45c; }
@@ -85,7 +84,8 @@ header { position: absolute; top: 0; left: 0; right: 0; height: 40px; display: f
 .gauges canvas { width: min(29vh, 44%); }
 .dash-bottom { grid-template-columns: 1fr 1fr auto; row-gap: 3px; }
 .dash-bottom .lamp { grid-row: span 2; }
-.bar.armor i { background: linear-gradient(90deg, #9aa3ad, #e8eef5); }
+.bar.armor i { background: linear-gradient(90deg, #1f9a55, #3fd47a); }
+.dash-bottom > .g:last-child { grid-column: span 2; } /* the ride meter under health and boost */
 .bar.honour i { background: linear-gradient(90deg, #2e6bd6, #5fb0ff); box-shadow: 0 0 6px #3f8cff; }
 .bar.ride i { background: linear-gradient(90deg, #2fb8e6, #5fd8ff); box-shadow: 0 0 8px #5fd8ff; }
 
@@ -144,7 +144,7 @@ header { position: absolute; top: 0; left: 0; right: 0; height: 40px; display: f
 .act i { font-style: normal; font-size: calc(var(--s) * .3); line-height: 1; }
 .act b { font-size: max(8px, calc(var(--s) * .12)); font-weight: 400; width: calc(var(--s) * .86); text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .power b { white-space: normal; line-height: 1.05; font-size: max(7px, calc(var(--s) * .1)); max-height: 2.2em; }
-.slot[data-slot=thump] b { font-size: max(7px, calc(var(--s) * .1)); }
+.slot[data-slot=thump] b { font-size: max(7px, calc(var(--s) * .1)); white-space: normal; line-height: 1.1; } /* "CALL WORM" / "CALL LEVIATHAN" on two lines */
 .act.on { transform: translateY(3px) scale(.95); box-shadow: 0 2px 0 rgba(0,0,0,.6), 0 0 22px rgba(255,138,30,.65); }
 .big { background: radial-gradient(circle at 45% 32%, #ff8a5c, #c2300f 58%, #7a1606) padding-box, linear-gradient(180deg, #ffb07a, #4a1a0c) border-box;
   border-width: 4px; box-shadow: 0 7px 0 #1a0b06, 0 0 0 8px rgba(255,90,40,.1), 0 10px 26px rgba(0,0,0,.5); }

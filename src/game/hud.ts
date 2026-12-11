@@ -17,7 +17,7 @@ export const fmtTime = (s: number) => {
 
 export interface HudState {
   pos: number; total: number; lap: number; laps: number; time: number;
-  speed: number; spice: number; water: number; heat: number;
+  speed: number; spice: number; heat: number;
   boosting: boolean; danger: number; order: number[]; armor: number; ko: boolean;
   honour: number; // 0..100 (Fremen honour toward the Maker Trial)
 }
@@ -38,8 +38,8 @@ class Panel {
     this.el.className = 'vp';
     this.el.innerHTML = `
       <div class="vp-top"><b class="vp-name"></b><span class="vp-pos"></span><span class="vp-lap"></span></div>
-      <div class="vp-bars"><i class="w"></i><i class="s"></i><i class="a"></i><i class="h"></i></div>
-      <div class="vp-warn">WORM SIGN</div>
+      <div class="vp-bars"><i class="a"></i><i class="s"></i><i class="h"></i></div>
+      <div class="vp-warn">${MAP.words.sign}</div>
       <div class="vp-toast"></div>`;
     parent.appendChild(this.el);
   }
@@ -54,10 +54,9 @@ class Panel {
     (this.el.querySelector('.vp-pos') as HTMLElement).textContent = `${s.pos}${ord(s.pos)}/${s.total}`;
     (this.el.querySelector('.vp-lap') as HTMLElement).textContent = `LAP ${Math.min(s.lap, s.laps)}/${s.laps}`;
     const bars = this.el.querySelectorAll<HTMLElement>('.vp-bars i');
-    bars[0].style.transform = `scaleX(${s.water / 100})`;
+    bars[0].style.transform = `scaleX(${Math.max(0, s.armor) / 100})`;
     bars[1].style.transform = `scaleX(${s.spice / 100})`;
-    bars[2].style.transform = `scaleX(${Math.max(0, s.armor) / 100})`;
-    bars[3].style.transform = `scaleX(${s.heat / 100})`;
+    bars[2].style.transform = `scaleX(${s.heat / 100})`;
     this.el.classList.toggle('danger', s.danger > 0.05);
   }
   toast(text: string, kind: string) {
@@ -114,9 +113,8 @@ export class Hud {
         </div>
         <canvas class="minimap" width="200" height="200"></canvas>
         <div class="bl">
-          <div class="meter water"><span>${W.water}</span><div class="bar"><i></i></div></div>
-          <div class="meter spice"><span>${W.spice}</span><div class="bar"><i></i></div></div>
-          <div class="meter armor"><span>ARMOR</span><div class="bar"><i></i></div></div>
+          <div class="meter armor"><span>HEALTH</span><div class="bar"><i></i></div></div>
+          <div class="meter spice"><span>BOOST</span><div class="bar"><i></i></div></div>
           <div class="meter honour"><span>${W.honour}</span><div class="bar"><i></i></div></div>
         </div>
         <div class="br">
@@ -136,7 +134,7 @@ export class Hud {
           <div class="ab-btns">
             <button class="ab-btn ab-atk" data-m="atk"><kbd>Q</kbd><i>⚔</i><span></span></button>
             <button class="ab-btn ab-def" data-m="def"><kbd>E</kbd><i>🛡</i><span></span></button>
-            <button class="ab-btn ab-thump" data-m="thump"><kbd>T</kbd><i>⬇</i><span><em class="ab-long">${MAP.creature === 'leviathan' ? 'LIGHT ' : 'PLANT '}</em>${W.thumper}</span></button>
+            <button class="ab-btn ab-thump" data-m="thump"><kbd>T</kbd><i>⬇</i><span>${W.thumper}</span></button>
           </div>
         </div>
         <div class="trial hidden">
@@ -213,13 +211,14 @@ export class Hud {
         </section>
         <footer class="m-foot">
           <div class="app-btns">
+            <button class="howto ghost small">? HOW TO PLAY</button>
             <button class="gfx ghost small">GRAPHICS: <b class="gfx-name"></b></button>
             <button class="fs ghost small" title="Full screen (F)">⛶ FULL SCREEN</button>
             <button class="install ghost small hidden">⤓ INSTALL APP</button>
             <button class="btnsz ghost small">BUTTON SIZE</button>
           </div>
           <div class="help">
-            <span><b>KEYS</b> WASD · SPACE drift · SHIFT boost · Q/E powers · R reset</span>
+            <span><b>KEYS</b> WASD · SPACE drift · SHIFT boost · Q/E powers · T ${MAP.words.thumper.toLowerCase()} · R reset</span>
             <span><b>PAD</b> stick · RT gas · RB drift · X boost</span>
           </div>
         </footer>
@@ -257,7 +256,7 @@ export class Hud {
     const q = <T extends HTMLElement>(s: string) => parent.querySelector(s) as T;
     for (const [k, s] of Object.entries({
       hud: '.hud', pn: '.pn', ps: '.ps', pt: '.pt', ln: '.ln', lt: '.lt', time: '.time', heat: '.heat-bar i', heatBox: '.heat',
-      warn: '.warn', water: '.water i', spice: '.spice i', spd: '.spd b', gauge: '.g-fg', boostflag: '.boostflag', toast: '.toast', count: '.count',
+      warn: '.warn', spice: '.spice i', spd: '.spd b', gauge: '.g-fg', boostflag: '.boostflag', toast: '.toast', count: '.count',
       vignette: '.vignette', menu: '.menu', code: '.code', url: '.url', qr: '.qr img', results: '.results', armor: '.armor i', honour: '.honour i',
       plist: '.plist', pcount: '.pcount', waithost: '.waithost', waithost2: '.waithost2', joincode: '.joincode', joinbtn: '.joinbtn',
       ipnext: '.ipnext', panels: '.panels', soundhint: '.soundhint', tiltToggle: '.tilt-toggle', minimap: '.minimap',
@@ -270,6 +269,7 @@ export class Hud {
     this.linesCv = q<HTMLCanvasElement>('.speedlines');
     this.lines = this.linesCv.getContext('2d')!;
     this.el.ticks.innerHTML = Array.from({ length: 9 }, () => '<i></i>').join('');
+    q('.howto').addEventListener('click', () => this.howToPlay());
 
     // roster cards
     this.el.roster.innerHTML = heroes.map((h, i) => `
@@ -413,6 +413,37 @@ export class Hud {
     m.querySelector('.x')!.addEventListener('click', close);
     document.body.appendChild(m);
     (cards.querySelector('.mapcard:not(.on):not(:disabled)') as HTMLElement | null)?.focus({ preventScroll: true });
+  }
+
+  /** The rules in plain words: one card, a line per thing on the screen. */
+  howToPlay() {
+    const W = MAP.words, lev = MAP.creature === 'leviathan';
+    const it = lev ? 'the leviathan' : 'the worm';
+    const rules: [string, string][] = [
+      ['RACE', '3 laps. First over the line wins. Arrows on the road show the way.'],
+      ['BOOST', `Hold SHIFT (or NOS). The bar refills on its own; ${lev ? 'aether' : 'spice'} on the road tops it up.`],
+      ['POWERS', 'When the dial is full: Q to attack, E to defend.'],
+      ['HEALTH', `Rams and powers hurt. At zero you're out for a moment, then straight back. Glowing blue caches by the road heal you.`],
+      [W.sign, `Driving fast in the open fills it. When it's full, ${it} comes for you: swerve, or get ${lev ? 'under cover' : 'onto rock'}.`],
+      ['RIDE', `Big jumps, clean runs and near misses fill it. When it's full, press T (${W.thumper}), tap when it turns green, and steer ${it} into rivals. BRAKE jumps off.`],
+    ];
+    if (lev) {
+      rules.push(['MOONFALL', 'A gold ring on the road means a rock is about to land there. Steer out of it.']);
+      rules.push(['PORTALS', 'Rings of sparks hide off the racing line. Drive through one to jump ahead with a boost.']);
+    }
+    const m = document.createElement('div');
+    m.className = 'modal howmodal';
+    m.innerHTML = `<div class="sheet how"><h3>HOW TO PLAY</h3><dl></dl><p class="note">Phone controller: the same buttons are on the right, steering on the left.</p><button class="x ghost small" aria-label="Close">✕</button></div>`;
+    const dl = m.querySelector('dl')!;
+    for (const [k, v] of rules) {
+      const dt = document.createElement('dt'); dt.textContent = k;
+      const dd = document.createElement('dd'); dd.textContent = v;
+      dl.append(dt, dd);
+    }
+    const close = () => m.remove();
+    m.addEventListener('pointerdown', (e) => { if (e.target === m) close(); });
+    m.querySelector('.x')!.addEventListener('click', close);
+    document.body.appendChild(m);
   }
 
   /** Full-screen card while the page reloads into another map. */
@@ -798,15 +829,18 @@ export class Hud {
     this.el.gauge.style.strokeDashoffset = String(C * 0.75 * (1 - Math.min(1, kmh / 220)));
     this.el.gauge.classList.toggle('boost', s.boosting);
     this.el.boostflag.classList.toggle('on', s.boosting);
-    this.el.water.style.transform = `scaleX(${s.water / 100})`;
     this.el.spice.style.transform = `scaleX(${s.spice / 100})`;
     this.el.armor.style.transform = `scaleX(${Math.max(0, s.armor) / 100})`;
     this.el.armor.closest('.meter')!.classList.toggle('low', s.armor < 35);
     this.el.honour.style.transform = `scaleX(${Math.max(0, Math.min(100, s.honour)) / 100})`;
-    this.el.honour.closest('.meter')!.classList.toggle('full', s.honour >= 100);
+    const hm = this.el.honour.closest('.meter')!;
+    hm.classList.toggle('full', s.honour >= 100);
+    // the ride meter fills quietly (no toast per stunt): it glows for a moment instead
+    if (s.honour > this.lastHonour + 0.5 && s.honour < 100) { hm.classList.remove('gain'); void (hm as HTMLElement).offsetWidth; hm.classList.add('gain'); }
+    this.lastHonour = s.honour;
     this.el.heat.style.transform = `scaleX(${s.heat / 100})`;
     this.el.heatBox.classList.toggle('hot', s.heat > 70);
-    this.el.water.closest('.meter')!.classList.toggle('low', s.water < 30);
+    this.el.heatBox.classList.toggle('idle', s.heat < 3 && s.danger < 0.05); // nothing to worry about: it steps back
     this.el.warn.classList.toggle('show', s.danger > 0.05 && !this.trialOn); // the trial overlay says it instead
     this.el.vignette.style.opacity = String(Math.min(1, s.danger * 1.2));
     const key = s.order.join(',');
@@ -824,6 +858,7 @@ export class Hud {
   }
 
   private fitAt = 0;
+  private lastHonour = 0;
   /**
    * Keep the power dial off the race board. The board grows with the field and the dial sits
    * mid-left, so on shorter windows (most laptops) they'd overlap: the dial goes under the board,

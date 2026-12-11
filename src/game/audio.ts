@@ -12,6 +12,30 @@ const MASTER = 0.75;
 /** The music file is mastered loud; this sits it above the engine at default settings. */
 const MUSIC_GAIN = 1.3;
 
+/**
+ * Race music: four tracks by MintoDog from "For Racing Game" on OpenGameArt (CC0, free to use, no credit needed),
+ * loudness-matched. Every race starts a random one, never the one that just played, and all four come round
+ * before any repeats. Streamed (not decoded into memory), so phones don't hold minutes of audio.
+ */
+const TRACKS = ['sunny-city', 'joyful-jungle', 'hot-roadway', 'pure-raceway'].map((n) => `/sfx/music/${n}.m4a`);
+const BAG_KEY = 'dunesday-music-bag';
+function nextTrack(): string {
+  let bag: number[] = [], last = -1;
+  try {
+    const s = JSON.parse(localStorage.getItem(BAG_KEY) ?? '{}') as { bag?: unknown; last?: unknown };
+    if (Array.isArray(s.bag) && s.bag.every((i) => Number.isInteger(i) && i >= 0 && i < TRACKS.length)) bag = s.bag as number[];
+    if (typeof s.last === 'number') last = s.last;
+  } catch { /* private mode: just shuffle */ }
+  if (!bag.length) {
+    bag = TRACKS.map((_, i) => i);
+    for (let i = bag.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [bag[i], bag[j]] = [bag[j], bag[i]]; }
+    if (bag[0] === last) [bag[0], bag[bag.length - 1]] = [bag[bag.length - 1], bag[0]]; // never the same one twice running
+  }
+  const i = bag.shift()!;
+  try { localStorage.setItem(BAG_KEY, JSON.stringify({ bag, last: i })); } catch { /* fine */ }
+  return TRACKS[i];
+}
+
 /** The player's mix (0..1 each), saved on this device. */
 export interface AudioMix { master: number; music: number; engine: number; effects: number }
 const MIX_KEY = 'dunesday-audio-v2'; // v2: music louder, engine quieter by default
@@ -34,7 +58,10 @@ export class Sfx {
   /** Car engine, wind and ground rumble. */
   private engineBus!: GainNode;
   private musicBus!: GainNode;
-  private music: AudioBufferSourceNode | null = null;
+  /** The track playing (streamed) and its own fader, for the change between races. */
+  private musicEl: HTMLAudioElement | null = null;
+  private musicFade!: GainNode;
+  private musicSwap = 0;
   private musicWanted = true;
   mix: AudioMix = loadMix();
   private engOsc!: OscillatorNode;
@@ -47,7 +74,12 @@ export class Sfx {
   muted = false;
 
   unlock() {
-    if (this.ctx) { void this.ctx.resume(); return; }
+    if (this.ctx) {
+      void this.ctx.resume();
+      // the first try may have come before any tap (a phone pressing a button): start the track now
+      if (this.musicEl?.paused && this.musicWanted) void this.musicEl.play().catch(() => {});
+      return;
+    }
     const ctx = new AudioContext();
     this.ctx = ctx;
     this.out = ctx.createGain();
@@ -59,7 +91,7 @@ export class Sfx {
     this.musicBus = ctx.createGain();
     this.musicBus.connect(this.out);
     this.applyMix();
-    void this.startMusic();
+    this.startMusic();
     void this.load('knockout', '/sfx/knockout.m4a');
     void this.loadRideTrack(); // optional: your own track replaces the synthesised one
 
@@ -123,18 +155,37 @@ export class Sfx {
     this.musicBus.gain.setTargetAtTime(MUSIC_GAIN * c(this.mix.music), t, 0.03);
   }
 
-  /** Background music: loops under everything, rides included. */
-  private async startMusic() {
-    if (!this.ctx || this.music || !this.musicWanted) return;
-    if (!this.clips.has('music') && !(await this.load('music', '/sfx/music.m4a'))) return;
-    const b = this.clips.get('music');
-    if (!b || this.music || !this.ctx) return;
-    const src = this.ctx.createBufferSource();
-    src.buffer = b;
-    src.loop = true;
-    src.connect(this.musicBus);
-    src.start();
-    this.music = src;
+  /** Background music: loops under everything, rides included. Started from a tap, so later changes may autoplay. */
+  private startMusic() {
+    if (!this.ctx || this.musicEl || !this.musicWanted) return;
+    const el = new Audio();
+    el.loop = true;
+    el.preload = 'auto';
+    this.musicFade = this.ctx.createGain();
+    try { this.ctx.createMediaElementSource(el).connect(this.musicFade).connect(this.musicBus); } catch { return; }
+    el.src = nextTrack();
+    void el.play().catch(() => { /* no tap yet: unlock() tries again */ });
+    this.musicEl = el;
+  }
+
+  /** A race is starting: fade out, and a different track comes in. */
+  nextMusic() {
+    const el = this.musicEl, ctx = this.ctx;
+    if (!el || !ctx) return;
+    const g = this.musicFade.gain;
+    const t = ctx.currentTime;
+    g.cancelScheduledValues(t);
+    g.setValueAtTime(g.value, t);
+    g.linearRampToValueAtTime(0, t + 0.6);
+    clearTimeout(this.musicSwap);
+    this.musicSwap = window.setTimeout(() => {
+      el.src = nextTrack();
+      if (this.musicWanted) void el.play().catch(() => {});
+      const t2 = ctx.currentTime;
+      g.cancelScheduledValues(t2);
+      g.setValueAtTime(0, t2);
+      g.linearRampToValueAtTime(1, t2 + 1);
+    }, 650);
   }
 
 

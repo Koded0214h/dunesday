@@ -255,7 +255,7 @@ function sendTrack(padId: number) {
   const pts: number[][] = [];
   for (let i = 0; i < t.N; i += 6) pts.push([Math.round(t.pts[i].x), Math.round(t.pts[i].z)]);
   const W = MAP.words;
-  const words = { spice: W.spice, water: W.water, honour: W.honour, thumper: W.thumper, lamp: MAP.creature === 'leviathan' ? 'SKY' : 'WORM', riding: `RIDING ${W.creature}` };
+  const words = { honour: W.honour, thumper: W.thumper, lamp: MAP.creature === 'leviathan' ? 'SKY' : 'WORM', riding: 'RIDING · BRAKE TO JUMP OFF' };
   session.send({ t: 'track', pts, rocks: game.world.rockZones.map((r) => [Math.round(r.x), Math.round(r.z), r.r]), words }, padId);
 }
 
@@ -280,7 +280,7 @@ setInterval(() => {
     const mm = game.minimapData(lp);
     session.send({
       t: 'st', phase: game.phase, pos: s.pos, tot: s.total, lap: s.lap, laps: s.laps,
-      kmh: Math.round(s.speed * 3.6), sp: Math.round(s.spice), wa: Math.round(s.water), he: Math.round(s.heat),
+      kmh: Math.round(s.speed * 3.6), sp: Math.round(s.spice), he: Math.round(s.heat),
       dg: +s.danger.toFixed(2), bo: s.boosting ? 1 : 0, leader: leader ? 1 : 0,
       name: lp.name, color: lp.car?.style.primary ?? '#ff8a1e',
       cars: mm.cars.map((c) => [Math.round(c.x), Math.round(c.z), c.color, c.mine ? 1 : 0]),

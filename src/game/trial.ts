@@ -14,8 +14,9 @@ import { WormBody, buildHead, type WormHead } from './wormModel';
  *     surface. Flee to rock and the trial is over.
  *  3. The hook: once it's within GREEN_DIST everything turns green (the worm's marker, a ring of light
  *     round its head, the HUD, the phone's buttons). Any tap then sinks your maker hooks and you ride it.
- *     Taps before green are ignored, and if you never tap you're carried onto it anyway when it arrives:
- *     the trial can't be failed, only earned. Running onto rock or getting knocked out just holds it back.
+ *     Taps before green are ignored, and it never takes you without a tap: it rears in front of you and
+ *     waits (WAIT_TIME), then sinks away if you leave it. Your meter stays full, so call it again when you
+ *     like. Running onto rock or getting knocked out just holds it back.
  * This file draws it (the thumper and the approaching worm, on every screen); the rules live in game.ts.
  */
 export const HONOUR_MAX = 100;
@@ -26,10 +27,10 @@ const END_DIST = 9; // it rears up this far in front of you
 export const GREEN_DIST = 50;
 /** Seconds after the thumper when it reaches GREEN_DIST. */
 export const GREEN_TIME = CALL_TIME * (1 - (GREEN_DIST - END_DIST) / (START_DIST - END_DIST));
-/** The ring on the HUD closes over the green window. */
-export const RING_TIME = CALL_TIME - GREEN_TIME;
-/** Seconds after it arrives before you're carried onto it anyway (no tap needed). */
-export const AUTO_RIDE = 0.35;
+/** Seconds it waits in front of you once it has arrived, for your tap. Then it sinks away (your meter stays full). */
+export const WAIT_TIME = 4;
+/** The ring on the HUD closes over the whole green window: the last of its approach, then the wait. */
+export const RING_TIME = CALL_TIME - GREEN_TIME + WAIT_TIME;
 const RISE = 1.5; // the head rears up over the last seconds
 const R = 6; // body radius (the hunting worm is 7.2)
 const SEG = 22;
@@ -95,7 +96,7 @@ interface Active {
   side: number; // which side it comes from
   lastThump: number;
   ending: number; // ≥ 0: fading out
-  ok: boolean; // ended with a hook (the ride takes over) or a miss (it lunges, then dives)
+  ok: boolean; // ended with a hook (the ride takes over) or not taken up (it sinks away)
   body: WormBody;
   maw: WormHead;
   spine: THREE.Vector3[];
@@ -179,7 +180,7 @@ export class MakerTrials {
     }
   }
 
-  /** The trial is over. Hooked: the ride takes over at once. Missed: it lunges through you, then dives. */
+  /** The trial is over. Hooked: the ride takes over at once. Not taken up: it sinks back into the sand. */
   end(car: Car, ok: boolean) {
     const a = this.active.get(car);
     if (!a || a.ending >= 0) return;
@@ -221,7 +222,7 @@ export class MakerTrials {
       }
       if (a.ending >= 0) {
         a.ending += dt;
-        if (!a.ok && a.ending < 2) this.pose(a, dt); // the lunge and the dive
+        if (!a.ok && a.ending < 2) this.pose(a, dt); // the dive
         if (a.ending > 2.5) {
           a.thumper.position.y -= dt * 2; // sinks into the sand
           if (a.ending > 4) this.remove(a.car);
@@ -242,9 +243,8 @@ export class MakerTrials {
     const tt = a.ending >= 0 ? CALL_TIME + a.ending : a.prog;
     const k = Math.max(0, 1 - tt / CALL_TIME);
     const rear = THREE.MathUtils.smoothstep(tt, CALL_TIME - RISE, CALL_TIME);
-    const lunge = a.ending >= 0 ? Math.min(1, a.ending / 0.5) : 0; // missed: it drives through where you are
-    const dive = a.ending >= 0 ? THREE.MathUtils.smoothstep(a.ending, 0.6, 1.8) : 0;
-    const dist = Math.max(0, END_DIST + (START_DIST - END_DIST) * k - lunge * END_DIST);
+    const dive = a.ending >= 0 ? THREE.MathUtils.smoothstep(a.ending, 0.2, 1.6) : 0; // left: it sinks away (never at you)
+    const dist = END_DIST + (START_DIST - END_DIST) * k;
     const ang = a.side * 0.6 * k;
     const ax = f.x * Math.cos(ang) - f.z * Math.sin(ang), az = f.z * Math.cos(ang) + f.x * Math.sin(ang); // car → head
     const hx = c.x + ax * dist, hz = c.z + az * dist;
@@ -296,7 +296,7 @@ export class MakerTrials {
       a.beam.position.set(h0.x, this.ground(h0.x, h0.z), h0.z);
       (a.beam.material as THREE.MeshBasicMaterial).opacity = 0.14 + 0.12 * pulse;
     }
-    const open = Math.max(rear, lunge * (1 - dive));
+    const open = rear * (1 - dive);
     for (const p of a.maw.petals) p.rotation.x = -open * 1.05 - 0.05;
     a.maw.throat.emissiveIntensity = 0.5 + open * 2 + (go ? 1.5 : 0);
     if (dt <= 0) return;

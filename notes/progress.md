@@ -332,6 +332,30 @@ Arrakis is untouched: everything below is switched on by the map's data (`MAP.cr
 - Verified headless: hunt/stalk/tell/dive, ride, beacon, portals (lap continues), meteors, low gravity, and a
   two-screen session (meteor, portal jump and hunt all mirrored). Not yet on real phones.
 
+## 2n. Update (2026-12-10): simpler to read, and the player always drives; new race music
+Feedback: features piled up and made the game hard to follow, and too often the game took over. Nothing was removed;
+every system was made simpler to understand and to stay in the player's hands.
+- **Three bars, plain words:** HEALTH (was ARMOR, and the old WATER folded into it: blue caches now heal), BOOST (was
+  SPICE/AETHER), RIDE (was HONOUR/VALOR). The thirst drain on open sand is gone (open sand already fills the worm alert),
+  and with it dehydration, which used to cut control for 2.2 s. WORMSIGN is WORM ALERT / LEVIATHAN ALERT and fades back
+  when empty. THUMPER/BEACON is CALL WORM / CALL LEVIATHAN. Prompts say what to do ("RIDE READY! PRESS T TO CALL THE
+  WORM", "WORM ATTACK! SWERVE OR GET TO ROCK", "TAP WHEN IT TURNS GREEN").
+- **The player always drives:** a stun used to zero steering and throttle for up to 1.8 s with a 7 rad/s spin; it's now
+  a wobble of at most 0.7 s with 40 % control and a spin your steering pulls round. Knockouts 2.2 → 1.5 s. Meteor
+  hits are a jolt (5-10 m/s), not a throw. Solar Flare's white-out is a glare (half strength).
+- **The worm follows one rule:** it hunts the player whose alert meter is full. The leader-at-65 % rule and the hungry
+  worm picking on players are gone (a hungry worm still goes after AI racers now and then, so it's seen).
+- **Riding is the player's call:** the trial never carries you on any more; untaken, the worm rears in front of you for
+  4 s (WAIT_TIME), then sinks away and the meter stays full. Rides are 10 s (were 16), and BRAKE jumps off any time
+  after the first 1.2 s.
+- **Fewer toasts:** no "+12 HONOUR" numbers (the bar glows), no ARMOR %, no BACK ON WHEELS, no double toasts on escapes
+  and big air.
+- **? HOW TO PLAY** in the lobby: one line per bar and button, for the map you're on.
+- **Music:** four CC0 tracks by MintoDog (OpenGameArt, "For Racing Game"): Sunny City, Joyful Jungle, Hot Roadway
+  [Remake], Pure Raceway. A random one each race (a shuffle bag, never the same twice running), loudness-matched to
+  -16 LUFS, streamed through an `<audio>` element into the music bus. The old `music.m4a` is gone.
+- Net: the snapshot slot that carried water now carries health (same layout, same index).
+
 ## 3. Known edge cases (original list: most are fixed, see §2b; still open is marked ⏳)
 
 **Race / lap logic**

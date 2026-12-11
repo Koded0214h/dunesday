@@ -29,13 +29,13 @@ its own split screen of phones.
 Reloading the game screen keeps the same code, and the phone reconnects by itself.
 
 The controller is laid out for your thumbs, so you never have to look down: the steering wheel on the left, the
-dashboard (speed, map, bars, the driver picker in the lobby) in the middle, and a **thumb wheel** on the right. The big
+dashboard (speed, map, the HEALTH / BOOST / RIDE bars, the driver picker in the lobby) in the middle, and a **thumb wheel** on the right. The big
 button in the corner is **NOS** (or **GAS** with AUTO GAS off). Round it, one roll of the thumb away, are BRAKE, DRIFT,
-your two **powers** (their rims fill as the charge builds and glow when ready) and the **THUMPER** (its rim is your honour bar).
-During the Maker Trial the power buttons turn green once the worm is in range: any of them rides it.
+your two **powers** (their rims fill as the charge builds and glow when ready) and **CALL WORM** (its rim is your ride meter).
+When the worm you called is in range the power buttons turn green: any of them rides it.
 Lap someone and you're immune to their powers: they can't target you, and their shots pass straight through.
 **SIZE** (top bar) resizes the buttons: all of them (70-140 %) and the big one on its own; it's remembered on the phone. The phone buzzes when your powers are
-ready, when you hit full honour and when it's time to hook.
+ready, when your ride meter is full and when it's time to hook.
 
 ### Install it as an app (full screen)
 - **Android / desktop Chrome or Edge:** press **INSTALL APP** in the lobby (or **INSTALL CONTROLLER APP** on the
@@ -48,14 +48,15 @@ ready, when you hit full honour and when it's time to hook.
 - **Full screen without installing:** phones go full screen at the first tap; on a computer press **F** or the ⛶ button.
 
 ### Other controls
-- Keyboard: WASD/arrows, Space drift, Shift boost, Q/E powers, T thumper, R reset, Enter start, P pause, F full screen
+- Keyboard: WASD/arrows, Space drift, Shift boost, Q/E powers, T call the worm, S/↓ brake (and jump off a ride), R reset, Enter start, P pause, F full screen
 - Gamepad: left stick, RT gas, LT brake, RB drift, X boost, Start
 - Touch (playing directly on a phone, e.g. a multiplayer phone that scanned the QR): ◀ ▶ (or TILT) on the left, and the same
-  thumb wheel as the controller on the right: BOOST under your thumb, BRAKE, DRIFT, both powers and the THUMPER around it.
+  thumb wheel as the controller on the right: BOOST under your thumb, BRAKE, DRIFT, both powers and CALL WORM around it.
   **BUTTON SIZE** in the lobby resizes them (and the steering pads), with the buttons showing while you drag.
 
 ## The game
 - **Title → driver select → race → results.** Pick a driver with arrows / tilt / phone buttons, START to race.
+  **? HOW TO PLAY** in the lobby explains every bar and button in a line each (for the map you're on).
 - **13 drivers**, each with their own car and a small stat spread (speed, accel, handling, boost):
   Iron Maverick, Captain Valor, Thorvald, The Bulk, Black Viper, Hawkshot, Little Viper, Winter Wolf,
   Red Guardsman, Agent Valor, Glitch, Maskmaster, Sentinel.
@@ -106,15 +107,19 @@ reloads into it, keeping its seat and its phones). Each screen remembers the las
     open). It tears a rift in the sky and pours out of it, swims down toward its prey, picks its spot (a red ring on the
     ground) and dives across it, skimming the ground, then climbs away into another rift. Same rules as the worm: it
     hunts the noisy and the leader, and cover (the rock sections) saves you. A giant one crosses the far sky now and then.
-  - **Its own words**: OXYGEN instead of water, AETHER instead of spice, VALOR instead of honour, a BEACON instead of the
-    thumper (light it at full valor, the leviathan comes out of a rift, hook it when it turns green, and ride it on its
-    back low over the ground). The ride music is the synthesised piece in a heroic major key (never the desert clip).
+  - **Its own words**: LEVIATHAN ALERT instead of worm alert, AETHER instead of spice, CALL LEVIATHAN instead of call worm
+    (at a full ride meter it comes out of a rift, you hook it when it turns green, and ride it on its back low over the
+    ground). The ride music is the synthesised piece in a heroic major key (never the desert clip).
 - `/?map=shattered` or `/?map=arrakis` opens a map directly (for testing).
 
 ## Mechanics
-- **Spice** = boost fuel. Collect the glowing melange motes and hold boost to burn it.
-- **Spice seams** (glowing veins in the sand) give a free rush. **Spice blows** erupt under you, launch you and top up spice.
-- **Water** = health. Worm hits, crashes and open sand drain it. Three Fremen water caches per lap (+35) refill it.
+Three bars, one meter and one dial. Everything else is the road.
+- **HEALTH** (green): rams and enemy powers take it. At zero you're knocked out for 1.5 s, then you're straight back on
+  the road with a moment of shield. It repairs slowly on its own, and the glowing blue caches by the road heal 35.
+- **BOOST** (orange): hold boost to burn it. It refills on its own after a moment off the button; spice motes, spice
+  seams (a free rush) and spice blows (a launch from the sand) top it up.
+- **Hits never take the wheel away:** a stun, a meteor or a shield bash is a short wobble (0.7 s at most) with weaker
+  steering and throttle. You keep driving through it. (A worm that catches you, or a full knockout, is the 1.5 s out.)
 - **Hero abilities:** every driver has an ATTACK and a DEFEND that share one charge dial (left of the screen, fills over ~18 s).
   Keys **Q** / **E**, gamepad d-pad up / down, or tap the buttons under the dial. AI racers use theirs too.
   **Long range:** shots lock on to the nearest rival down the road, in sight or not (missiles, shield throws and stings
@@ -134,30 +139,33 @@ reloads into it, keeping its seat and its phones). Each screen remembers the las
   | Agent Valor | Shield strike (stun) | Serum rush (speed) |
   | Glitch | Phase jump (blink ahead) | Intangible |
   | Maskmaster | Mimic (copies the attack of the car ahead) | Counter (reflects hits) |
-  | Sentinel | Solar flare (blinds) | Golden aura |
-- **The Water of Life is earned, by real players only, through the Maker Trial:**
-  1. **Honour** (the blue bar under armour) fills from daring driving: big air off the ramps, clearing the Red Chasm, a clean
-     run through a hard section (False Wall, Broken Land, Habbanya Ridge, Shield Wall Pass) without touching rock, walls or
-     sand, escaping a worm hunt, near misses, knocking someone out, and a little from spice. Getting knocked out costs 20.
-  2. **At full honour, plant the thumper when you're ready:** press **T** (gamepad d-pad left/right, or tap the THUMPER button).
-     Shai-Hulud surges toward you across the sand. Stay on open sand (run to rock and the trial ends).
-  3. **Ride it:** it surges toward you; the HUD counts the metres down. At **50 m everything turns GREEN**: the marker
-     over its head, a ring and a pillar of green light round it, the HUD ("RIDE IT!"), the screen edges and the phone's
-     power buttons. Then one tap or click anywhere (or Q/E, the d-pad, or a green button on the phone) and you're on.
-     It can't be missed: taps before green are ignored, and if it reaches you without a tap you're carried onto it anyway.
-     Driving onto rock or getting knocked out only holds it back until you're on the sand again. Hooked: your hero rides a sandworm for **16 s at ~330 km/h**
-     (a boosting car does ~200). It runs the course on its own and you swing it across the road (steer) to line up rivals.
-     Nothing stops it: it eats any car in front of it, smashes boulders, cairns, masts and wrecks out of its way (they rise
-     back out of the sand once it has gone), and the worm won't hunt you. Then you're back in the car at full speed,
+  | Sentinel | Solar flare (glare) | Golden aura |
+- **WORM ALERT** (top of the screen; it fades back when it's empty): driving fast on open sand fills it, rock empties it.
+  When **your** meter is full, the worm hunts **you**: one rule, nothing random. Watch for the travelling sand bulge, then
+  the swirling vortex. Swerve, brake or boost to dodge, or reach rock to be safe. Rock sections (straight, graveyard,
+  canyon, ruins) say so on their banner. (Between hunts a hungry worm may go after an AI racer, never a player.)
+- **RIDE** (blue bar, real players only): big air, clearing the Red Chasm, a clean run through a hard section (False Wall,
+  Broken Land, Habbanya Ridge, Shield Wall Pass), escaping a hunt, near misses and knockouts fill it, quietly (the bar
+  glows). Getting knocked out costs some. When it's full:
+  1. **Call the worm when you choose:** **T** (gamepad d-pad left/right, or the **CALL WORM** button), on open sand.
+     It surges toward you; the HUD counts the metres down. Run onto rock and it waits for you.
+  2. **At 50 m everything turns GREEN** (the marker over its head, a ring and a pillar of green light, the HUD, the
+     phone's buttons). One tap or click anywhere (or Q/E, the d-pad, a green phone button) and you're on.
+     It never takes you without a tap: it rears up in front of you and waits 4 s, then sinks away. Your meter stays full,
+     so call it again whenever you like.
+  3. **Riding** (10 s at ~330 km/h): it runs the course and you steer it across the road to line up rivals. It eats any
+     car in front of it and smashes boulders, cairns, masts and wrecks out of its way (they rise back out of the sand
+     once it has gone). Press **BRAKE** to jump off whenever you like; either way you're back in the car at full speed,
      pointed down the road.
-  A good driver fills the bar once a race. AI racers never earn honour.
+  A good driver fills the bar once a race. AI racers never earn it.
+- **Race music:** four tracks from MintoDog's *For Racing Game* collection on OpenGameArt (CC0: free to use, no credit
+  required): *Sunny City*, *Joyful Jungle*, *Hot Roadway [Remake]* and *Pure Raceway*, in `public/sfx/music/`. Every race
+  starts a random one, never the track that just played, and all four come round before any repeats (remembered on each
+  screen). They're loudness-matched (-16 LUFS) AAC files and stream rather than decode, so phones don't hold them in memory.
 - **Ride music:** put your own track at `public/sfx/worm-ride.mp3` (or `.m4a`/`.ogg`/`.wav`) and, optionally,
   `public/sfx/worm-ride.json` with `{ "start": 95, "volume": 1.5 }` to jump to the part you want. Both are gitignored, so
   they stay on your machine. Without them an original synthesised piece plays. Keep the clip short (under a minute):
   every screen, phones included, decodes the whole file into memory.
-- **Wormsign** = worm attention. Speed on open sand fills it, and rock lowers it. When it's full, a worm hunts you.
-  Watch for the travelling sand bulge, then the swirling vortex. Swerve, brake or boost to dodge, or reach rock to be safe.
-  Rock sections (straight, graveyard, canyon, ruins) are marked as SAFE GROUND when you enter them.
 - Drift (hold while turning) charges a mini-turbo. Clean landings give a small boost.
 
 ## Accounts, drivers and ranked play
