@@ -11,7 +11,15 @@ type Events = {
   members: (list: Member[], leader: number | null) => void;
   msg: (from: number, m: any) => void;
   status: (s: 'connecting' | 'open' | 'closed' | 'error', detail?: string, code?: string) => void;
+  rk: (st: RankedState) => void;
 };
+/** Ranked matchmaking state, from the server (see server/relay.ts). */
+export interface RankedState {
+  stage: 'idle' | 'search' | 'found' | 'ready';
+  since: number; until: number; why?: string;
+  players: { id: number; name: string; rating: number }[];
+  accepted: number[];
+}
 
 export class Session {
   id = 0;
@@ -136,6 +144,7 @@ export class Session {
           this.mustExist = false; // in: from now on reconnects may recreate it (server restart)
           this.queueing = false; // matched into a room: a reconnect goes back to that room
           this.mode = msg.mode === 'ranked' ? 'ranked' : 'party';
+          if (this.mode !== 'ranked') this.rk = null;
           this.open = true;
           if (this.storageKey) sessionStorage.setItem(this.storageKey, JSON.stringify({ room: msg.room, id: msg.id }));
           this.emit('status', 'open');
@@ -158,6 +167,10 @@ export class Session {
           break;
         case 'm':
           this.emit('msg', msg.from, msg.m);
+          break;
+        case 'rk':
+          this.rk = msg as RankedState;
+          this.emit('rk', this.rk);
           break;
         case 'error':
           // another copy took this seat, or the code doesn't exist: retrying can't help
@@ -209,6 +222,13 @@ export class Session {
     this.members = [];
     if (this.storageKey) sessionStorage.removeItem(this.storageKey);
     this.connect();
+  }
+
+  /** Latest ranked matchmaking state (null outside ranked). */
+  rk: RankedState | null = null;
+  /** Ranked matchmaking: 'search' | 'cancel' | 'accept' | 'decline' | 'lobby'. */
+  rankedCmd(cmd: 'search' | 'cancel' | 'accept' | 'decline' | 'lobby') {
+    if (this.ws?.readyState === WebSocket.OPEN && this.open) this.ws.send(JSON.stringify({ rk: cmd }));
   }
 
   send(m: unknown, to: To = this.kind === 'pad' ? 'parent' : 'displays') {

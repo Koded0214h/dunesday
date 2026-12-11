@@ -1,4 +1,5 @@
 import { MAP } from './game/maps';
+import { rankOf } from './shared/ranks';
 import QRCode from 'qrcode';
 import { buzz } from './haptics';
 import * as THREE from 'three';
@@ -87,11 +88,27 @@ account.onChange = (me) => {
 };
 account.onUnlocked = (heroId) => game.heroBought(heroId);
 game.onBuyHero = (i) => account.unlockHero(HEROES[i].id);
-game.onRaceEnd = (r) => account.recordMatch({ ...r, ranked: r.ranked ? { room: r.room, opponent: '' } : undefined });
+game.onRaceEnd = (r) => {
+  account.recordMatch({ ...r, ranked: r.ranked ? { room: r.room, opponent: '' } : undefined });
+  if (r.ranked) void showRankedOutcome();
+};
 
 // ---- Ranked 1v1 ---------------------------------------------------------------
-// The server pairs two signed-in players in a session of their own: one player per screen, no bots.
-let queued = false;
+// Like a console shooter's ranked: a lobby of your own (rank, driver, phone controller) → START searches →
+// the server pairs two players by rating → versus screen, both ACCEPT → 10 s to change driver → race.
+// After the race: SEARCH AGAIN, or BACK TO LOBBY.
+let queued = false; // asked for a ranked lobby, waiting for the server
+let myRanked: { rating: number; played: number; wins: number } | null = null;
+let rkGoAt = 0; // local ms: when the driver pick ends and the race starts
+let rkAccepted = false;
+let rkBefore: number | null = null; // rating before the race (to show the change after it)
+const PICK_MS = 10000;
+async function loadRankedStats() {
+  const r = await account.rankedStats();
+  if (r) myRanked = { rating: r.rating, played: r.played, wins: r.wins };
+  refreshLobby();
+  return r;
+}
 function joinRanked() {
   if (!account.signedIn) {
     account.openAuth('login', 'Ranked 1v1 needs an account: wins and ratings are saved to it and shown on the leaderboard.', joinRanked);
@@ -99,17 +116,104 @@ function joinRanked() {
   }
   queued = true;
   session.queue();
+  void loadRankedStats();
   refreshLobby();
 }
 function leaveRanked() {
   queued = false;
+  rkGoAt = 0;
   if (game.phase === 'results') game.backToLobby();
   session.switchRoom('');
+  hud.setVersus(null);
   refreshLobby();
 }
-hud.onRankedButtons(joinRanked, leaveRanked);
-hud.leaveRankedButton.addEventListener('click', leaveRanked);
-hud.onBotsButton(() => { if (game.isLeader) { game.setBots(!game.bots); refreshLobby(); } });
+hud.onRankedButtons(joinRanked);
+hud.onRankedUi({
+  start: () => { game.sfx.unlock(); session.rankedCmd('search'); },
+  back: () => { if (session.rk?.stage === 'search') session.rankedCmd('cancel'); else leaveRanked(); },
+  accept: () => { rkAccepted = true; game.sfx.boost(); session.rankedCmd('accept'); tickRanked(); },
+  decline: () => session.rankedCmd('decline'),
+  driver: () => game.openSelect(),
+  bot: () => {
+    // no one around: leave the queue and race one HARD bot, 1v1, for nothing but pride
+    game.sfx.unlock();
+    leaveRanked();
+    game.practiceBot = true;
+    game.startRace();
+    hud.toast('PRACTICE VS A HARD BOT · UNRATED', 'info');
+  },
+});
+// results in ranked: SEARCH AGAIN / BACK TO LOBBY (each player decides for themselves)
+hud.againButton.addEventListener('click', (e) => {
+  if (!game.ranked) return;
+  e.stopImmediatePropagation();
+  game.backToLobby();
+  session.rankedCmd('search');
+}, { capture: true });
+hud.leaveRankedButton.addEventListener('click', () => { game.backToLobby(); session.rankedCmd('lobby'); void loadRankedStats(); });
+session.on('rk', (st) => {
+  if (st.stage === 'found') { rkAccepted = st.accepted.includes(session.id); if (!rkAccepted) game.sfx.boost(); }
+  if (st.stage === 'ready' && !rkGoAt) rkGoAt = Date.now() + PICK_MS;
+  if (st.stage !== 'ready') rkGoAt = 0;
+  if (st.why === 'opponent-declined') hud.toast('Opponent didn\'t accept — back to searching', 'info');
+  else if (st.why === 'declined') hud.toast('Match declined — you\'re back in the ranked lobby', 'info');
+  else if (st.why === 'opponent-left' && game.phase !== 'race') hud.toast('Your opponent left', 'info');
+  if (st.stage === 'idle') void loadRankedStats();
+  tickRanked();
+  refreshLobby();
+});
+/** Timers and the versus screen (called often while ranked; cheap). */
+function tickRanked() {
+  const st = game.ranked ? session.rk : null;
+  const inMenu = game.phase === 'lobby';
+  if (!st || !inMenu || (st.stage !== 'found' && st.stage !== 'ready') || game.selecting) { hud.setVersus(null); }
+  else {
+    const players = game.lobbyPlayers();
+    const heroOf = (mine: boolean) => players.find((p) => p.mine === mine)?.hero;
+    const meP = st.players.find((p) => p.id === session.id), oppP = st.players.find((p) => p.id !== session.id);
+    const found = st.stage === 'found';
+    const now = session.now() ?? Date.now();
+    const secs = found ? (st.until - now) / 1000 : (rkGoAt - Date.now()) / 1000;
+    const status = (id: number | undefined) => found ? (id !== undefined && st.accepted.includes(id) ? 'ACCEPTED' : 'DECIDING…') : 'READY';
+    hud.setVersus({
+      title: found ? 'MATCH FOUND' : 'GET READY',
+      note: found ? (rkAccepted ? 'Waiting for your opponent to accept…' : 'Accept to race — decline and you go back to the lobby')
+        : 'Change your driver now — the race starts when the timer runs out',
+      secs, total: found ? 12 : PICK_MS / 1000,
+      me: { name: meP?.name ?? game.localName(), rating: meP?.rating ?? myRanked?.rating ?? 1000, hero: heroOf(true), status: status(meP?.id) },
+      opp: oppP ? { name: oppP.name, rating: oppP.rating, hero: found ? undefined : heroOf(false), status: status(oppP.id) } : null,
+      accept: found && !rkAccepted, decline: found && !rkAccepted, driver: !found,
+    });
+  }
+  // the pick is over: lock the driver, the host starts the race
+  if (st?.stage === 'ready' && rkGoAt && Date.now() >= rkGoAt && game.phase === 'lobby') {
+    rkGoAt = 0;
+    if (game.selecting) game.closeSelect(true);
+    rkBefore = myRanked?.rating ?? null;
+    game.startRankedRace();
+  }
+  if (st?.stage === 'search') refreshLobby(); // the search timer
+}
+setInterval(tickRanked, 250);
+/** After a ranked race: show the rating change once the server has both screens' results. */
+async function showRankedOutcome() {
+  hud.setRankedOutcome('Checking the result…');
+  const before = rkBefore;
+  for (const wait of [1500, 3000, 6000]) {
+    await new Promise((r) => setTimeout(r, wait));
+    const r = await account.rankedStats();
+    if (!r || before === null) break;
+    if (r.rating !== before) {
+      const d = r.rating - before, was = rankOf(before).rank, now = rankOf(r.rating).rank;
+      myRanked = { rating: r.rating, played: r.played, wins: r.wins };
+      hud.setRankedOutcome(`${d > 0 ? '+' : ''}${d} RATING · ${r.rating} · ${now.name}${now !== was ? (d > 0 ? ' — RANK UP!' : ' — rank down') : ''}`, now !== was && d > 0);
+      return;
+    }
+  }
+  hud.setRankedOutcome('Result not counted (it didn\'t match on both screens)');
+}
+hud.onEndNow(() => game.endRaceNow());
+hud.onBotsButton(() => { if (game.isLeader) { game.cycleBots(); refreshLobby(); } });
 
 let hosts: string[] = [];
 let hostIdx = 0;
@@ -154,10 +258,9 @@ function refreshLobby() {
   hud.setBots(game.botsShown, game.isLeader);
   const ranked = game.ranked || queued;
   if (ranked) {
-    const opp = players.find((p) => !p.mine);
-    hud.setRanked(opp
-      ? { on: true, title: `VS ${opp.name.toUpperCase()}`, sub: 'Match found — the race starts in a moment', leave: 'LEAVE' }
-      : { on: true, title: 'FINDING AN OPPONENT', sub: session.open ? `Waiting for another signed-in racer · session ${session.room}` : 'Connecting…', leave: 'CANCEL' });
+    const st = game.ranked ? session.rk : null;
+    const searchS = st?.stage === 'search' ? ((session.now() ?? Date.now()) - st.since) / 1000 : 0;
+    hud.setRanked({ on: true, stage: st?.stage === 'search' ? 'search' : 'idle', rating: myRanked?.rating, played: myRanked?.played, wins: myRanked?.wins, searchS });
   } else hud.setRanked({ on: false });
   hud.setRankedResults(game.ranked);
   syncPhoneMode();

@@ -271,6 +271,12 @@ export class Account {
   }
 
   // ---- profile & leaderboard ---------------------------------------------------------------
+  /** Ranked rating and record (null: signed out or offline). */
+  async rankedStats(): Promise<Profile['ranked'] | null> {
+    if (!this.signedIn) return null;
+    try { return (await api<Profile>('GET', '/profile')).ranked; } catch { return null; }
+  }
+
   async openProfile() {
     if (!this.me.user) { this.openAuth('login'); return; }
     this.open('<h3>PROFILE</h3><p class="note">Loading…</p>', 'profile');

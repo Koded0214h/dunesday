@@ -66,6 +66,23 @@ interface AI {
   wob?: number; wobTarget?: number; wobT?: number; // wandering steering error
   steerOut?: number; // steering after reaction lag
   oopsT?: number; oopsKind?: number; oopsDir?: number; // a short mistake in progress
+  level?: BotLevel; // how hard the host asked the bots to push
+}
+export type BotLevel = 'easy' | 'normal' | 'hard';
+/**
+ * How each bot level drives. skill caps top speed (a human runs at 1), sloppy scales the wandering
+ * hand and the odd mistake, band is the catch-up when a human is ahead, late lets it brake later.
+ */
+const BOT_LEVELS: Record<BotLevel, { skill: [number, number]; sloppy: number; band: number; late: number; boost: number }> = {
+  easy: { skill: [0.84, 0.92], sloppy: 1, band: 1.06, late: 0, boost: 0.015 },
+  normal: { skill: [0.94, 1.0], sloppy: 0.7, band: 1.08, late: 2, boost: 0.025 },
+  hard: { skill: [1.0, 1.07], sloppy: 0.35, band: 1.12, late: 5, boost: 0.05 },
+};
+export const BOT_LEVEL_NAMES: BotLevel[] = ['easy', 'normal', 'hard'];
+function readBotSetting(): BotLevel | 'off' {
+  const v = localStorage.getItem('dunesday-bots');
+  if (v === 'off' || v === 'easy' || v === 'normal' || v === 'hard') return v;
+  return 'normal'; // 'on' from older builds, or never set
 }
 
 export interface LocalPlayer {
@@ -451,31 +468,39 @@ export class Game {
   get myId() { return this.session?.open ? this.session.id : 0; }
   get isLeader() { return this.session ? this.session.isLeader : true; }
   get multiDisplay() { return !!this.session?.open && this.session.displays.filter((d) => d.online).length > 1; }
-  /** A matchmade ranked 1v1: one player per screen, no bots, starts itself once both are in. */
+  /** A matchmade ranked 1v1: one player per screen, no bots; starts after both accept and pick drivers. */
   get ranked() { return !!this.session?.open && this.session.mode === 'ranked'; }
   /** Host's choice for party games: fill the grid with AI drivers, or race people only. */
-  bots = localStorage.getItem('dunesday-bots') !== 'off';
+  botSetting: BotLevel | 'off' = readBotSetting();
+  get bots() { return this.botSetting !== 'off'; }
+  get botLevel(): BotLevel { return this.practiceBot ? 'hard' : this.botSetting === 'off' ? 'normal' : this.botSetting; }
+  /** Nobody to play in ranked: a 1v1 against one HARD bot, unrated. Lasts until back in the lobby. */
+  practiceBot = false;
   /** What the host chose (shown, not editable, on the other screens). */
-  leaderBots = true;
-  get botsShown() { return this.isLeader ? this.bots : this.leaderBots; }
-  setBots(on: boolean) {
-    this.bots = on;
+  leaderBots: BotLevel | 'off' = 'normal';
+  get botsShown(): BotLevel | 'off' { return this.isLeader ? this.botSetting : this.leaderBots; }
+  /** OFF → EASY → NORMAL → HARD → OFF */
+  cycleBots() {
+    const order: (BotLevel | 'off')[] = ['off', 'easy', 'normal', 'hard'];
+    this.setBots(order[(order.indexOf(this.botSetting) + 1) % order.length]);
+  }
+  setBots(v: BotLevel | 'off') {
+    this.botSetting = v;
     this.announceRoster();
-    try { localStorage.setItem('dunesday-bots', on ? 'on' : 'off'); } catch { /* private mode */ }
+    try { localStorage.setItem('dunesday-bots', v); } catch { /* private mode */ }
     this.buildPreview();
     this.onLobbyChange();
   }
   /** A race this screen's account holder took part in just ended (main.ts logs it on their profile). */
   onRaceEnd: (r: { raceKey: string; map: string; hero: string; place: number; field: number; humans: number; timeMs: number | null; laps: number; score: number; ranked: boolean; room: string }) => void = () => {};
-  private rankedStartT = -1;
-  /** Ranked lobby: both screens in → a short "match found" count, then the leader starts. */
-  private rankedLobby(dt: number) {
-    if (!this.ranked || this.phase !== 'lobby') { this.rankedStartT = -1; return; }
-    const both = (this.session?.displays.filter((d) => d.online).length ?? 0) >= 2 && this.lobbyPlayers().length >= 2;
-    if (!both) { if (this.rankedStartT >= 0) this.hud.toast('Opponent left — waiting for a new one', 'info'); this.rankedStartT = -1; return; }
-    if (this.rankedStartT < 0) { this.rankedStartT = 5; this.hud.toast('MATCH FOUND', 'good'); this.sfx.boost(); }
-    this.rankedStartT -= dt;
-    if (this.rankedStartT <= 0 && this.isLeader) { this.rankedStartT = 99; this.startRace(); }
+  /**
+   * Ranked: the matchmaker (main.ts) says the driver pick is over. The host starts the race once both screens
+   * are here; the other screen is carried in by the host's start.
+   */
+  startRankedRace() {
+    if (!this.ranked || this.phase !== 'lobby' || !this.isLeader) return;
+    const both = (this.session?.displays.filter((d) => d.online).length ?? 0) >= 2;
+    if (both) this.startRace();
   }
 
   private unlockAudio() {
@@ -887,7 +912,7 @@ export class Game {
 
   announceRoster() {
     this.rosters.set(this.myId, this.myRoster());
-    this.netSend({ t: 'roster', players: this.myRoster(), map: MAP.id, bots: this.bots });
+    this.netSend({ t: 'roster', players: this.myRoster(), map: MAP.id, bots: this.bots, botLevel: this.botSetting });
     this.hud.setMap(MAP.name, this.isLeader);
     this.onLobbyChange();
   }
@@ -971,7 +996,10 @@ export class Game {
       case 'roster':
         this.rosters.set(from, m.players);
         if (from === this.session?.leader && typeof m.map === 'string' && m.map in MAPS) this.leaderMap = m.map;
-        if (from === this.session?.leader && typeof m.bots === 'boolean') this.leaderBots = m.bots;
+        if (from === this.session?.leader) {
+          if (m.botLevel === 'off' || m.botLevel === 'easy' || m.botLevel === 'normal' || m.botLevel === 'hard') this.leaderBots = m.botLevel;
+          else if (typeof m.bots === 'boolean') this.leaderBots = m.bots ? 'normal' : 'off'; // older build
+        }
         this.onLobbyChange();
         break;
       case 'map':
@@ -1062,7 +1090,7 @@ export class Game {
   private composeSpec(): RaceSpec {
     const humans = this.lobbyPlayers();
     const cars: RaceSpecCar[] = [];
-    const aiCount = this.ranked || !this.bots ? 0 : Math.max(0, MIN_FIELD - humans.length);
+    const aiCount = this.ranked ? 0 : this.practiceBot ? 1 : !this.bots ? 0 : Math.max(0, MIN_FIELD - humans.length);
     // AI drive the heroes nobody picked (shuffled), and start at the front: overtaking is the fun part
     const taken = new Set(humans.map((h) => h.heroIdx));
     const free = HEROES.map((_, i) => i).filter((i) => !taken.has(i)).sort(() => Math.random() - 0.5);
@@ -1107,7 +1135,13 @@ export class Game {
       this.cars.push(car);
       this.carById.set(car.id, car);
       this.scene.add(car.model.root);
-      if (sc.ai) this.ai.set(car, { lane: (rng() - 0.5) * 8, phase: rng() * 10, skill: 0.86 + rng() * 0.11, boostT: 0, padLover: rng() < 0.6 });
+      if (sc.ai) {
+        // the field spreads across the level's range, and the last bot on the grid is always its sharpest
+        const L = BOT_LEVELS[this.botLevel], k = sc.slot, n = spec.cars.filter((c) => c.ai).length;
+        const spread = n > 1 ? k / (n - 1) : 1;
+        const skill = L.skill[0] + (L.skill[1] - L.skill[0]) * Math.min(1, spread * 0.8 + rng() * 0.2);
+        this.ai.set(car, { lane: (rng() - 0.5) * 8, phase: rng() * 10, skill, boostT: 0, padLover: rng() < 0.6, level: this.botLevel });
+      }
     }
     for (const lp of this.locals) {
       lp.car = this.carById.get(`${this.myId}:${lp.slot}`) ?? null;
@@ -1190,6 +1224,7 @@ export class Game {
       return;
     }
     if (a === 'start') {
+      if (this.ranked && !this.paused) return; // ranked races start from the matchmaker, never a key or button
       if (this.paused) { this.paused = false; this.hud.countdown(''); return; }
       if (this.session?.joining) { this.hud.toast('Joining the session…', 'info'); return; }
       if (this.phase === 'lobby' || (this.phase === 'results' && this.resultsFinal)) {
@@ -1315,7 +1350,12 @@ export class Game {
     this.applyStart(spec);
   }
 
+  /** The session and mode a race started in: its result is reported against them, even if the connection moved since. */
+  private raceRoom = 'solo';
+  private raceRanked = false;
   private applyStart(spec: RaceSpec) {
+    this.raceRoom = this.session?.open ? this.session.room : 'solo';
+    this.raceRanked = this.ranked;
     // a host on another map: this screen sits the race out and moves there for the next one
     if (spec.map && spec.map !== MAP.id && !this.isLeader) {
       this.leaderMap = spec.map;
@@ -1365,6 +1405,7 @@ export class Game {
   }
 
   backToLobby() {
+    this.practiceBot = false;
     this.trialsOnEnd(); // left mid-race: the trial is spent
     this.phase = 'lobby';
     this.onPhase('lobby');
@@ -1438,7 +1479,8 @@ export class Game {
   private refreshResults(dt: number) {
     if (!this.resultsShown || (this.liveResT -= dt) > 0) return;
     this.liveResT = 0.25;
-    if (this.phase === 'race' && !this.resultsFinal) { this.showResults(false, true); return; }
+    if (this.phase === 'race' && !this.resultsFinal) { this.showResults(false, true); this.showWait(); return; }
+    this.hud.setResWait(null, false);
     if (this.phase !== 'results' || !this.resultsFinal) return;
     // a finish from before the flag whose news arrived after it still counts (every screen applies the same rule)
     let changed = false;
@@ -1472,6 +1514,31 @@ export class Game {
       if (Math.abs(d) < t.N / 20) p += d / t.N;
     }
     car.progress = p;
+  }
+
+  /** Seconds until the leader calls the flag (same rules as checkRaceEnd), and who's still out there. */
+  private flagIn(): { secs: number; people: number } | null {
+    const humans = this.cars.filter((c) => c.human && !this.isStale(c));
+    const done = humans.filter((c) => c.finished);
+    if (!done.length) return null;
+    const since = this.raceTime - Math.min(...done.map((c) => c.finishTime));
+    const people = humans.length - done.length;
+    return { secs: Math.max(0, Math.ceil((people ? FINISH_GRACE : 8) - since)), people };
+  }
+
+  private showWait() {
+    const f = this.flagIn();
+    if (!f) { this.hud.setResWait(null, false); return; }
+    const who = f.people ? `waiting for ${f.people} racer${f.people > 1 ? 's' : ''}` : 'bots finishing up';
+    // ranked: never cut a real opponent's race short
+    this.hud.setResWait(`RACE ENDS IN ${f.secs}s · ${who}`, this.isLeader && !this.ranked);
+  }
+
+  /** Host: call the flag now. Anyone still out is placed by how far round they got. */
+  endRaceNow() {
+    if (!this.isLeader || this.ranked || this.phase !== 'race' || this.resultsFinal) return;
+    if (!this.cars.some((c) => c.human && c.finished)) return;
+    this.applyEnd();
   }
 
   /** Leader: is the race over? */
@@ -1535,11 +1602,11 @@ export class Game {
     const place = order.indexOf(car) + 1;
     if (place < 1) return;
     const fin = this.endFin.get(car);
-    const room = this.session?.open ? this.session.room : 'solo';
+    const room = this.raceRoom;
     this.onRaceEnd({
       raceKey: `${room}:${this.spec.seed}`, map: MAP.id, hero: car.hero.id, place, field: this.cars.length,
       humans: this.cars.filter((c) => c.human).length, timeMs: typeof fin === 'number' ? Math.round(fin * 1000) : null,
-      laps: this.spec.laps, score: Math.max(0, Math.round(car.score + (PLACE_POINTS[place - 1] ?? 0))), ranked: this.ranked, room, // as the results screen shows it
+      laps: this.spec.laps, score: Math.max(0, Math.round(car.score + (PLACE_POINTS[place - 1] ?? 0))), ranked: this.raceRanked, room, // as the race started
     });
   }
 
@@ -1947,17 +2014,22 @@ export class Game {
     const t1 = t.tan[t.wrap(car.idx + 6)], t2 = t.tan[t.wrap(car.idx + 6 + look * 2)];
     const bend = Math.acos(Math.max(-1, Math.min(1, t1.x * t2.x + t1.z * t2.z)));
     let throttle = 1, brake = 0;
-    if (bend > 0.75 && car.speed > 30) { throttle = 0; brake = 0.45; }
-    else if (bend > 0.5 && car.speed > 34) throttle = 0.4;
+    const L = ai.level ? BOT_LEVELS[ai.level] : null;
+    const late = L?.late ?? 0;
+    if (bend > 0.75 && car.speed > 30 + late) { throttle = 0; brake = 0.45; }
+    else if (bend > 0.5 && car.speed > 34 + late) throttle = 0.4;
     // rubber band against the leading human
     if (!car.human) {
       const humans = this.cars.filter((c) => c.human);
       const lead = humans.length ? Math.max(...humans.map((c) => c.progress)) : car.progress;
       const gap = lead - car.progress;
-      car.topMul = ai.skill * (gap > 0.08 ? 1.08 : gap < -0.12 ? 0.92 : 1);
+      // further behind = harder push (up to the level's band); a long way ahead eases off a little
+      const band = L?.band ?? 1.08;
+      const push = gap > 0.04 ? 1 + (band - 1) * Math.min(1, gap / 0.25) : gap < -0.12 ? 0.94 : 1;
+      car.topMul = ai.skill * push;
     } else car.topMul = 1;
     ai.boostT -= dt;
-    if (ai.boostT <= -2 && car.spice > 40 && bend < 0.2 && Math.random() < 0.02) ai.boostT = 1 + Math.random();
+    if (ai.boostT <= -2 && car.spice > 40 && bend < 0.2 && Math.random() < (L?.boost ?? 0.02)) ai.boostT = 1 + Math.random();
     if (this.worm.target === car && this.worm.state === 'tell' && Math.random() < 0.6) { throttle = 0; brake = 1; }
     if (car.human) return { steer, throttle, brake, drift: false, boost: ai.boostT > 0 }; // autopilot / cruise: clean
     return this.aiJitter(ai, dt, steer, throttle, brake, ai.boostT > 0);
@@ -1965,7 +2037,7 @@ export class Game {
 
   /** Make an AI driver imperfect: a wandering hand, slow reactions and the odd mistake. */
   private aiJitter(ai: AI, dt: number, steer: number, throttle: number, brake: number, boost: boolean): CarInput {
-    const sloppy = Math.max(0.2, 1.1 - ai.skill) * 5; // ~0.65 (best) .. ~1.2 (worst)
+    const sloppy = Math.max(0.2, 1.1 - ai.skill) * 5 * (ai.level ? BOT_LEVELS[ai.level].sloppy : 1); // ~0.65 (best) .. ~1.2 (worst), less on HARD
     // 1) wandering steering error, a new target every so often
     ai.wobT = (ai.wobT ?? 0) - dt;
     if (ai.wobT <= 0) { ai.wobT = 0.25 + Math.random() * 0.5; ai.wobTarget = (Math.random() * 2 - 1) * 0.22 * sloppy; }
@@ -2745,7 +2817,6 @@ export class Game {
 
   private update(dt: number, clockDt = dt) {
     this.followLeaderMap();
-    this.rankedLobby(clockDt);
     this.tickPing(clockDt);
     if (!this.paused) {
       this.time += dt;

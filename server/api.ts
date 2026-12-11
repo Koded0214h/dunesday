@@ -4,7 +4,7 @@ import { openDb, type DB } from './db.ts';
 import { createRelay } from './relay.ts';
 import { validateCredentials, register, login, createSession, userForSession, endSession, pruneSessions, Limiter, SESSION_DAYS, type User } from './auth.ts';
 import { Bachs, BachsError } from './bachs.ts';
-import { unlocksOf, startHeroCheckout, confirmOrder, confirmByCheckout, handleWebhook, recentOrders, parseMatch, recordMatch, mayRace, profileOf, leaderboard, StoreError } from './store.ts';
+import { unlocksOf, startHeroCheckout, confirmOrder, confirmByCheckout, handleWebhook, recentOrders, parseMatch, recordMatch, mayRace, profileOf, leaderboard, rating, StoreError } from './store.ts';
 import { HERO_TIER, TIER_PRICE, CURRENCY, isHeroId } from '../src/shared/catalog.ts';
 
 /**
@@ -236,7 +236,7 @@ export function serverPlugin(env: ApiEnv): Plugin {
 
 export function wire(env: ApiEnv) {
   const api = createApi(env);
-  const relay = createRelay({ whoIs: api.whoIs });
+  const relay = createRelay({ whoIs: api.whoIs, ratingOf: (userId) => rating(api.db, userId) });
   api.setRankedLookup(relay.rankedOpponent, relay.rankedVerdict);
   return { api, relay };
 }

@@ -4,6 +4,7 @@ import type { Track, RockZone } from './world';
 import type { Hero } from './heroes';
 import { ABILITIES } from './abilities';
 import { MAP } from './maps';
+import { rankOf } from '../shared/ranks';
 
 const W = MAP.words;
 import { loadBtnSize, sizePanelHtml, bindSizePanel, type BtnSize } from '../btnsize';
@@ -24,6 +25,7 @@ export interface HudState {
 
 export interface Standing { name: string; color: string; time: number | null; estimate: boolean; mine: boolean; score: number | null; racing: boolean; lap?: string }
 export interface LobbyPlayer { name: string; color: string; device: string; mine: boolean; host: boolean; hero?: string; ping?: number | null }
+export interface VsPlayer { name: string; rating: number; hero?: string; status: string }
 export interface Viewport { x: number; y: number; w: number; h: number }
 
 const CAR_CLASS: Record<string, string> = { apex: 'APEX RALLY RAIDER', raptor: 'RAPTOR TROPHY TRUCK', viper: 'SANDVIPER BUGGY', mammoth: 'MAMMOTH MONSTER RIG' };
@@ -192,7 +194,7 @@ export class Hud {
           <div class="players">
             <ul class="plist"></ul>
             <div class="m-opts">
-              <button class="botsbtn ghost small" title="Fill the grid with AI drivers">BOTS: <b>ON</b></button>
+              <button class="botsbtn ghost small" title="Fill the grid with AI drivers">BOTS: <b>NORMAL</b></button>
               <div class="join">
                 <input class="joincode" maxlength="4" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Session code to join" />
                 <button class="joinbtn">JOIN</button>
@@ -202,12 +204,24 @@ export class Hud {
         </section>
         <section class="m-ranked hidden">
           <div class="rk-badge">RANKED 1V1</div>
-          <b class="rk-title">FINDING AN OPPONENT</b>
-          <span class="rk-sub">Another signed-in racer will be matched with you</span>
-          <div class="rk-dots"><i></i><i></i><i></i></div>
+          <div class="rk-lobby">
+            <div class="rk-emblem"><i class="rk-ico">◇</i></div>
+            <b class="rk-rank">ROOKIE</b>
+            <div class="rk-rating"><b>1000</b><span>RATING</span><em class="rk-rec"></em></div>
+            <div class="rk-bar" aria-hidden="true"><i></i></div>
+            <span class="rk-next"></span>
+          </div>
+          <div class="rk-search hidden">
+            <b class="rk-title">SEARCHING</b>
+            <span class="rk-timer">0:00</span>
+            <span class="rk-sub">Looking for a racer near your rating</span>
+            <div class="rk-dots"><i></i><i></i><i></i></div>
+            <button class="rk-bot ghost small hidden">RACE A BOT WHILE IT'S QUIET · UNRATED</button>
+          </div>
+          <button class="rk-start">START</button>
           <button class="rk-padbtn ghost small">📱 STEER WITH YOUR PHONE</button>
           <div class="rk-pad hidden"><img alt="QR code: use your phone as this screen's controller" /><span>Scan with your phone — it becomes the controller, this screen stays the view. One phone per screen.</span></div>
-          <button class="rk-leave ghost small">CANCEL</button>
+          <button class="rk-leave ghost small">BACK</button>
         </section>
         <footer class="m-foot">
           <div class="app-btns">
@@ -245,8 +259,20 @@ export class Hud {
         <div class="res-head"><img class="res-face" alt="" /><h2>RESULTS</h2></div>
         <ol></ol>
         <div class="res-join hidden"><img alt="QR code to join this session" /><div><span>FRIENDS JOIN THE NEXT RACE</span><b></b><em></em></div></div>
-        <div class="res-btns"><button class="again">RACE AGAIN</button><button class="change ghost">CHANGE DRIVER</button><button class="leaverk ghost hidden">LEAVE RANKED</button></div>
+        <div class="res-btns"><button class="again">RACE AGAIN</button><button class="change ghost">CHANGE DRIVER</button><button class="leaverk ghost hidden">BACK TO LOBBY</button></div>
+        <div class="res-rank hidden"></div>
+        <div class="res-wait hidden"><span></span><button class="endnow ghost small hidden">END RACE NOW</button></div>
         <div class="waithost2 hidden">Waiting for the host…</div>
+      </div>
+      <div class="versus hidden" role="dialog" aria-label="Ranked match">
+        <div class="vs-head"><span class="vs-kicker">RANKED 1V1</span><b class="vs-title">MATCH FOUND</b></div>
+        <div class="vs-row">
+          <div class="vs-p vs-me"></div>
+          <div class="vs-mid"><b>VS</b><div class="vs-ring"><svg viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="19"/><circle class="vs-arc" cx="22" cy="22" r="19"/></svg><span class="vs-secs">10</span></div></div>
+          <div class="vs-p vs-opp"></div>
+        </div>
+        <div class="vs-actions"><button class="vs-accept">ACCEPT</button><button class="vs-driver ghost hidden">CHANGE DRIVER</button><button class="vs-decline ghost small">DECLINE</button></div>
+        <span class="vs-note"></span>
       </div>
       <div class="soundhint hidden">🔇 Click anywhere to turn on sound</div>
       <button class="mute" title="Sound">♪</button>
@@ -595,15 +621,84 @@ export class Hud {
     j.classList.toggle('hidden', this.resRanked || j.dataset.ready !== '1');
   }
 
-  /** Party lobby vs ranked: the friends card swaps for the matchmaking card. */
-  setRanked(state: { on: boolean; title?: string; sub?: string; leave?: string }) {
+  /** Party lobby vs ranked: the friends card swaps for the ranked card (your rank, START / searching). */
+  setRanked(state: { on: boolean; stage?: 'idle' | 'search'; rating?: number; played?: number; wins?: number; searchS?: number }) {
     const m = this.el.menu;
     m.classList.toggle('is-ranked', state.on);
     const card = m.querySelector('.m-ranked') as HTMLElement;
     card.classList.toggle('hidden', !state.on);
-    if (state.title) (card.querySelector('.rk-title') as HTMLElement).textContent = state.title;
-    if (state.sub !== undefined) (card.querySelector('.rk-sub') as HTMLElement).textContent = state.sub;
-    if (state.leave) (card.querySelector('.rk-leave') as HTMLElement).textContent = state.leave;
+    if (!state.on) return;
+    const q = <T extends HTMLElement>(sel: string) => card.querySelector(sel) as T;
+    const searching = state.stage === 'search';
+    q('.rk-lobby').classList.toggle('hidden', searching);
+    q('.rk-search').classList.toggle('hidden', !searching);
+    q('.rk-start').classList.toggle('hidden', searching);
+    q('.rk-leave').textContent = searching ? 'CANCEL' : 'BACK';
+    card.classList.toggle('searching', searching);
+    if (searching) {
+      const t = Math.max(0, Math.floor(state.searchS ?? 0));
+      q('.rk-timer').textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`;
+      q('.rk-sub').textContent = t >= 45 ? 'Nobody\'s searching right now' : t >= 30 ? 'Widening the search — anyone online' : 'Looking for a racer near your rating';
+      q('.rk-bot').classList.toggle('hidden', t < 45);
+      return;
+    }
+    const rating = state.rating ?? 1000;
+    const { rank, next, progress, toNext } = rankOf(rating);
+    card.style.setProperty('--rk', rank.color);
+    q('.rk-ico').textContent = rank.icon;
+    q('.rk-rank').textContent = rank.name;
+    (q('.rk-rating').querySelector('b') as HTMLElement).textContent = String(rating);
+    q('.rk-rec').textContent = state.played ? `${state.wins ?? 0} W · ${state.played} played` : 'No ranked races yet';
+    (q('.rk-bar').querySelector('i') as HTMLElement).style.width = `${Math.round(progress * 100)}%`;
+    q('.rk-next').textContent = next ? `${toNext} to ${next.name}` : 'Top rank';
+  }
+  /**
+   * The versus screen: match found (accept / decline, with a countdown), then the driver pick before the race.
+   * null hides it.
+   */
+  setVersus(v: null | {
+    title: string; note: string; secs: number; total: number;
+    me: VsPlayer; opp: VsPlayer | null;
+    accept: boolean; decline: boolean; driver: boolean;
+  }) {
+    const el = this.root.querySelector('.versus') as HTMLElement;
+    el.classList.toggle('hidden', !v);
+    if (!v) return;
+    const q = <T extends HTMLElement>(sel: string) => el.querySelector(sel) as T;
+    q('.vs-title').textContent = v.title;
+    q('.vs-note').textContent = v.note;
+    const card = (p: VsPlayer | null) => {
+      if (!p) return '<div class="vs-empty">…</div>';
+      const { rank } = rankOf(p.rating);
+      return `<div class="vs-emb" style="--rk:${rank.color}"><i>${rank.icon}</i></div>
+        <b class="vs-name">${escapeHtml(p.name)}</b>
+        <span class="vs-rank" style="color:${rank.color}">${rank.name} · ${p.rating}</span>
+        <span class="vs-hero">${p.hero ? escapeHtml(p.hero) : '—'}</span>
+        <span class="vs-stat ${p.status === 'READY' || p.status === 'ACCEPTED' ? 'ok' : ''}">${escapeHtml(p.status)}</span>`;
+    };
+    const key = JSON.stringify([v.me, v.opp]);
+    if (el.dataset.key !== key) { el.dataset.key = key; q('.vs-me').innerHTML = card(v.me); q('.vs-opp').innerHTML = card(v.opp); }
+    q('.vs-secs').textContent = String(Math.max(0, Math.ceil(v.secs)));
+    q<SVGCircleElement & HTMLElement>('.vs-arc').style.strokeDashoffset = String(119.4 * (1 - Math.max(0, Math.min(1, v.secs / v.total))));
+    q('.vs-accept').classList.toggle('hidden', !v.accept);
+    q('.vs-decline').classList.toggle('hidden', !v.decline);
+    q('.vs-driver').classList.toggle('hidden', !v.driver);
+  }
+  onRankedUi(h: { start: () => void; back: () => void; accept: () => void; decline: () => void; driver: () => void; bot: () => void }) {
+    const m = this.el.menu, vs = this.root.querySelector('.versus') as HTMLElement;
+    m.querySelector('.rk-bot')!.addEventListener('click', h.bot);
+    m.querySelector('.rk-start')!.addEventListener('click', h.start);
+    m.querySelector('.rk-leave')!.addEventListener('click', h.back);
+    vs.querySelector('.vs-accept')!.addEventListener('click', h.accept);
+    vs.querySelector('.vs-decline')!.addEventListener('click', h.decline);
+    vs.querySelector('.vs-driver')!.addEventListener('click', h.driver);
+  }
+  /** After a ranked race: the rating change, and the rank it leaves you at. */
+  setRankedOutcome(text: string | null, rankUp = false) {
+    const el = this.el.results.querySelector('.res-rank') as HTMLElement;
+    el.classList.toggle('hidden', !text);
+    el.classList.toggle('up', rankUp);
+    el.textContent = text ?? '';
   }
   /** Ranked: the QR that turns a phone into this screen's controller (and whether one is connected). */
   setRankedPad(qrDataUrl: string | null, connected: boolean) {
@@ -616,9 +711,8 @@ export class Hud {
     if (connected || !qrDataUrl) box.classList.add('hidden');
   }
 
-  onRankedButtons(join: () => void, leave: () => void) {
+  onRankedButtons(join: () => void) {
     this.el.menu.querySelector('.rankedbtn')!.addEventListener('click', join);
-    this.el.menu.querySelector('.rk-leave')!.addEventListener('click', leave);
     const card = this.el.menu.querySelector('.m-ranked') as HTMLElement;
     card.querySelector('.rk-padbtn')!.addEventListener('click', () => {
       const box = card.querySelector('.rk-pad') as HTMLElement, btn = card.querySelector('.rk-padbtn') as HTMLElement;
@@ -627,19 +721,22 @@ export class Hud {
       btn.textContent = box.classList.contains('hidden') ? '📱 STEER WITH YOUR PHONE' : 'HIDE CODE';
     });
   }
-  setBots(on: boolean, canChange: boolean) {
+  setBots(level: 'off' | 'easy' | 'normal' | 'hard', canChange: boolean) {
     const b = this.el.menu.querySelector('.botsbtn') as HTMLButtonElement;
-    b.querySelector('b')!.textContent = on ? 'ON' : 'OFF';
-    b.classList.toggle('off', !on);
+    b.querySelector('b')!.textContent = level.toUpperCase();
+    b.classList.toggle('off', level === 'off');
+    b.classList.toggle('hard', level === 'hard');
     b.disabled = !canChange;
-    b.title = canChange ? (on ? 'AI drivers fill the grid — tap for people only' : 'People only — tap to add AI drivers') : 'The host decides';
+    const next = { off: 'easy bots', easy: 'normal bots', normal: 'hard bots', hard: 'people only' }[level];
+    b.title = canChange ? `${level === 'off' ? 'People only' : `AI drivers fill the grid (${level})`} — tap for ${next}` : 'The host decides';
   }
   onBotsButton(f: () => void) { this.el.menu.querySelector('.botsbtn')!.addEventListener('click', f); }
   get leaveRankedButton() { return this.root.querySelector('.leaverk') as HTMLElement; }
   /** Results in a ranked match: REMATCH, and a way out. */
   setRankedResults(on: boolean) {
     this.leaveRankedButton.classList.toggle('hidden', !on);
-    this.el.again.textContent = on ? 'REMATCH' : 'RACE AGAIN';
+    this.el.again.textContent = on ? 'SEARCH AGAIN' : 'RACE AGAIN';
+    if (!on) this.setRankedOutcome(null);
     this.resRanked = on;
     this.syncResultsJoin();
   }
@@ -653,8 +750,8 @@ export class Hud {
       || '<li class="empty">Connecting…</li>';
     this.el.go.classList.toggle('hidden', !isHost);
     this.el.waithost.classList.toggle('hidden', isHost);
-    this.el.again.classList.toggle('hidden', !isHost);
-    this.el.waithost2.classList.toggle('hidden', isHost);
+    this.el.again.classList.toggle('hidden', !isHost && !this.resRanked); // ranked: each player searches for themselves
+    this.el.waithost2.classList.toggle('hidden', isHost || this.resRanked);
     this.el.go.textContent = online && players.length > 1 ? 'START SESSION RACE' : 'START RACE';
   }
 
@@ -984,7 +1081,17 @@ export class Hud {
     this.resHtml = html;
     this.el.list.innerHTML = html;
   }
-  hideResults() { this.el.results.classList.add('hidden'); }
+  hideResults() { this.el.results.classList.add('hidden'); this.setResWait(null, false); }
+  /** While others are still racing: how long until the flag, and (host only) a way to end it now. */
+  setResWait(text: string | null, canEnd: boolean) {
+    const w = this.el.results.querySelector('.res-wait') as HTMLElement;
+    w.classList.toggle('hidden', !text);
+    if (!text) return;
+    const span = w.querySelector('span')!;
+    if (span.textContent !== text) span.textContent = text;
+    w.querySelector('.endnow')!.classList.toggle('hidden', !canEnd);
+  }
+  onEndNow(f: () => void) { this.el.results.querySelector('.endnow')!.addEventListener('click', f); }
 }
 
 export function escapeHtml(s: string) {

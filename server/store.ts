@@ -181,7 +181,7 @@ export function recordMatch(db: DB, userId: number, m: MatchIn, oppId: number | 
 }
 
 const K = 32;
-function rating(db: DB, userId: number) {
+export function rating(db: DB, userId: number) {
   return (db.prepare('SELECT rating FROM ratings WHERE user_id = ?').get(userId) as { rating: number } | undefined)?.rating ?? 1000;
 }
 function applyElo(db: DB, winner: number, loser: number) {
